@@ -1,5 +1,7 @@
 //! The status item in the menu bar, which shows the mode, and its menu.
 
+use std::fs;
+
 use anyhow::{Result, anyhow};
 use block2::RcBlock;
 use objc2::AnyThread;
@@ -38,11 +40,11 @@ fn open_config(_: MainThreadMarker) {
 fn open_config_file() -> Result<()> {
     let path = config::config_path().ok_or_else(|| anyhow!("no configuration directory"))?;
     if !path.exists() {
-        std::fs::create_dir_all(
+        fs::create_dir_all(
             path.parent()
                 .ok_or_else(|| anyhow!("no parent directory"))?,
         )?;
-        std::fs::write(&path, config::DEFAULT_TOML)?;
+        fs::write(&path, config::DEFAULT_TOML)?;
     }
     open(&path)
 }

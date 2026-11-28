@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::mem;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -208,7 +209,7 @@ fn spawn_mingkuai_watcher(main: isize) {
             let mut first = true;
             let result = mingkuai::watch(|chinese| {
                 debug::log(|| format!("mingkuai mode chinese={chinese} first={first}"));
-                if !std::mem::replace(&mut first, false) {
+                if !mem::replace(&mut first, false) {
                     // SAFETY: posting to the main window handle, which outlives this thread.
                     unsafe {
                         PostMessageW(

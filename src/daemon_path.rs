@@ -1,5 +1,8 @@
 //! Where the resident process `imetapd` is: next to `imetap`, or inside the macOS app bundle.
 
+use std::env;
+use std::env::consts::EXE_SUFFIX;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Where `scripts/install.py` puts the macOS app bundle's executable, relative to the home directory.
@@ -8,16 +11,16 @@ pub const MAC_BUNDLE_EXE: &str = "Applications/imetap.app/Contents/MacOS/imetapd
 /// The executable of the resident process: the running executable, or the `imetapd` next to it when
 /// running as `imetap`. On macOS, an installed app bundle takes precedence over an executable
 /// outside it, because the Accessibility permission belongs to the bundle.
-pub fn daemon_exe() -> std::io::Result<PathBuf> {
-    let exe = std::env::current_exe()?;
+pub fn daemon_exe() -> io::Result<PathBuf> {
+    let exe = env::current_exe()?;
     let exe = if exe.file_stem().is_some_and(|stem| stem == "imetap") {
-        exe.with_file_name(format!("imetapd{}", std::env::consts::EXE_SUFFIX))
+        exe.with_file_name(format!("imetapd{}", EXE_SUFFIX))
     } else {
         exe
     };
     Ok(bundled_exe(
         &exe,
-        std::env::var_os("HOME").as_deref().map(Path::new),
+        env::var_os("HOME").as_deref().map(Path::new),
     ))
 }
 

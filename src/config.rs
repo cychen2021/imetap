@@ -7,6 +7,7 @@
 
 use std::env;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -371,7 +372,7 @@ impl Imes {
 }
 
 impl<'de> Deserialize<'de> for Imes {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Raw {
@@ -395,7 +396,7 @@ impl<'de> Deserialize<'de> for Imes {
                             ))
                         })
                 })
-                .collect::<std::result::Result<_, _>>()
+                .collect::<Result<_, _>>()
                 .map(Imes::List),
         }
     }
@@ -439,7 +440,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         match fs::read_to_string(path) {
             Ok(text) => Config::parse(&text).with_context(|| format!("invalid {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
     }

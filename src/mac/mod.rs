@@ -21,10 +21,11 @@ mod tray;
 pub use app::run;
 pub use autostart::{is_enabled as autostart_enabled, set as set_autostart};
 
+use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, Write};
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Stdio};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
@@ -106,7 +107,7 @@ impl Default for Engine {
 /// `XDG_CONFIG_HOME` still sees the running one: two instances would both act on every double tap,
 /// and the second switch undoes the first.
 fn lock_file() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    let home = env::var_os("HOME").context("HOME is not set")?;
     Ok(PathBuf::from(home).join("Library/Caches/imetap/instance.lock"))
 }
 
@@ -136,12 +137,7 @@ fn claim_pid() -> Result<()> {
     }
     file.set_len(0)?;
     file.rewind()?;
-    write!(
-        file,
-        "{}\n{}",
-        std::process::id(),
-        u8::from(debug::enabled())
-    )?;
+    write!(file, "{}\n{}", process::id(), u8::from(debug::enabled()))?;
     file.flush()?;
     let _ = INSTANCE.set(file);
     Ok(())
@@ -190,16 +186,16 @@ pub fn stop() -> Result<bool> {
 pub fn start() -> Result<()> {
     let exe = daemon_exe()?;
     Command::new(exe)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .context("cannot start imetapd")?;
     Ok(())
 }
 
 /// Opens a file with the default application.
-pub fn open(path: &std::path::Path) -> Result<()> {
+pub fn open(path: &Path) -> Result<()> {
     Command::new("open")
         .arg(path)
         .status()

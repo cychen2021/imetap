@@ -1,5 +1,6 @@
 //! "Run at login", through a launch agent.
 
+use std::env;
 use std::fs;
 use std::path::PathBuf;
 
@@ -10,7 +11,7 @@ use crate::daemon_path::daemon_exe;
 const LAUNCH_AGENT: &str = "io.github.cychen2021.imetap";
 
 fn launch_agent_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    let home = env::var_os("HOME").context("HOME is not set")?;
     Ok(PathBuf::from(home)
         .join("Library/LaunchAgents")
         .join(format!("{LAUNCH_AGENT}.plist")))

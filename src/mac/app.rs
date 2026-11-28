@@ -4,6 +4,7 @@
 //! Everything runs on the main run loop, apart from the thread that watches the mode of Mingkuai.
 
 use std::cell::{Cell, RefCell};
+use std::mem;
 use std::thread;
 use std::time::Duration;
 
@@ -178,7 +179,7 @@ fn spawn_mingkuai_watcher() {
             let mut first = true;
             let result = mingkuai::watch(|chinese| {
                 debug::log(|| format!("mingkuai mode chinese={chinese} first={first}"));
-                if !std::mem::replace(&mut first, false) {
+                if !mem::replace(&mut first, false) {
                     ffi::run_on_main(mingkuai_mode_changed);
                 }
             });

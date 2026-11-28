@@ -227,7 +227,7 @@ pub fn current_source() -> Option<String> {
 pub fn enabled_sources() -> Vec<String> {
     // SAFETY: the list follows the "create" rule and is released. Sources stay valid while it lives.
     unsafe {
-        let list = TISCreateInputSourceList(std::ptr::null(), false);
+        let list = TISCreateInputSourceList(ptr::null(), false);
         if list.is_null() {
             return Vec::new();
         }
@@ -243,7 +243,7 @@ pub fn enabled_sources() -> Vec<String> {
 pub fn select_source(wanted: &str) -> Result<()> {
     // SAFETY: the list follows the "create" rule and is released. Sources stay valid while it lives.
     unsafe {
-        let list = TISCreateInputSourceList(std::ptr::null(), false);
+        let list = TISCreateInputSourceList(ptr::null(), false);
         if list.is_null() {
             bail!("cannot list the input sources");
         }
@@ -276,12 +276,12 @@ pub fn ensure_accessibility(prompt: bool) -> bool {
             kCFBooleanFalse
         }];
         let options = CFDictionaryCreate(
-            std::ptr::null(),
+            ptr::null(),
             keys.as_ptr(),
             values.as_ptr(),
             1,
-            std::ptr::null(),
-            std::ptr::null(),
+            ptr::null(),
+            ptr::null(),
         );
         let trusted = AXIsProcessTrustedWithOptions(options);
         if !options.is_null() {
@@ -294,7 +294,7 @@ pub fn ensure_accessibility(prompt: bool) -> bool {
 /// A CFString from a Rust string. The caller owns it.
 fn cfstring(text: &CStr) -> CFStringRef {
     // SAFETY: `text` is NUL-terminated.
-    unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), kCFStringEncodingUTF8) }
+    unsafe { CFStringCreateWithCString(ptr::null(), text.as_ptr(), kCFStringEncodingUTF8) }
 }
 
 // ---- event taps --------------------------------------------------------------------------------

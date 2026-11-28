@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, HGDIOBJ,
+    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, HDC, HGDIOBJ,
     InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
     SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
@@ -161,13 +161,7 @@ fn rgb([r, g, b]: Rgb) -> COLORREF {
 /// Draws `text` centred in `area` with a font of the given pixel height.
 ///
 /// SAFETY: `hdc` must be a valid device context.
-pub unsafe fn draw_text(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    text: &str,
-    mut area: RECT,
-    pixels: i32,
-    weight: i32,
-) {
+pub unsafe fn draw_text(hdc: HDC, text: &str, mut area: RECT, pixels: i32, weight: i32) {
     unsafe {
         let font = CreateFontW(
             -pixels,

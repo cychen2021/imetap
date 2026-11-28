@@ -5,6 +5,8 @@
 //! in the old mode. [`KeyHold`] captures them, so the caller can swallow them and replay them, in
 //! order, once the switch is done. It is a plain queue and shared by the platform code.
 
+use std::mem;
+
 /// One keyboard event, as the platform code needs it to replay it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldKey {
@@ -48,7 +50,7 @@ impl KeyHold {
     /// Takes the events captured so far, in order. Capturing goes on, so the caller replays them and
     /// then calls `take` again until it is empty, and only then [`stop`](Self::stop)s.
     pub fn take(&mut self) -> Vec<HeldKey> {
-        std::mem::take(&mut self.queue)
+        mem::take(&mut self.queue)
     }
 
     /// Stops capturing. Events still queued are dropped, so take them first.

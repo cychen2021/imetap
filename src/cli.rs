@@ -1,6 +1,8 @@
 //! The command line `imetap`, and the entry point of the resident process `imetapd`.
 
+use std::env;
 use std::fs;
+use std::path::Path;
 use std::process::Command as Process;
 use std::thread::sleep;
 use std::time::Duration;
@@ -273,7 +275,7 @@ fn debug_state() -> String {
     }
 }
 
-fn write_default_config(path: &std::path::Path) -> Result<()> {
+fn write_default_config(path: &Path) -> Result<()> {
     fs::create_dir_all(path.parent().context("no parent directory")?)?;
     fs::write(path, config::DEFAULT_TOML)?;
     Ok(())
@@ -289,7 +291,7 @@ fn edit_config(gui: bool) -> Result<()> {
     if gui {
         return platform::open(&path);
     }
-    let editor = std::env::var("EDITOR")
+    let editor = env::var("EDITOR")
         .ok()
         .filter(|e| !e.trim().is_empty())
         .context("`$EDITOR` is not set (use `--gui` for the default editor of the system)")?;
