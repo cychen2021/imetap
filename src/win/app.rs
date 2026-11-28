@@ -40,19 +40,19 @@ use crate::reminder::{Reminder, now_ms};
 use crate::state::{Ime, Snapshot, text_field_change};
 use crate::tap::{Tap, TapDetector};
 
-pub(super) const WM_TRAY: u32 = WM_APP + 1;
+pub const WM_TRAY: u32 = WM_APP + 1;
 /// The worker finished a job and queued an outcome.
 const WM_OUTCOME: u32 = WM_APP + 2;
 /// Something happened that may have changed the input method (focus moved, IME notification).
-pub(super) const WM_PASSIVE: u32 = WM_APP + 3;
+pub const WM_PASSIVE: u32 = WM_APP + 3;
 /// The Ctrl double-tap was recognised.
-pub(super) const WM_TAP: u32 = WM_APP + 4;
+pub const WM_TAP: u32 = WM_APP + 4;
 /// A Ctrl double-tap waits for a possible third tap.
-pub(super) const WM_TAP_PENDING: u32 = WM_APP + 6;
+pub const WM_TAP_PENDING: u32 = WM_APP + 6;
 /// The Ctrl triple-tap was recognised.
-pub(super) const WM_TRIPLE_TAP: u32 = WM_APP + 7;
+pub const WM_TRIPLE_TAP: u32 = WM_APP + 7;
 /// The reminder wants the HUD shown.
-pub(super) const WM_REMIND: u32 = WM_APP + 5;
+pub const WM_REMIND: u32 = WM_APP + 5;
 
 /// Held-back keys may be replayed: the input method has applied the switch, or the hold is over.
 const WM_DRAIN: u32 = WM_APP + 8;
@@ -63,7 +63,7 @@ const TIMER_DEBOUNCE: usize = 1;
 /// Ends the wait for a third Ctrl tap.
 const TIMER_TRIPLE: usize = 2;
 /// Ends a key hold that was never drained, so a failure cannot leave the keyboard dead.
-pub(super) const TIMER_HOLD: usize = 3;
+pub const TIMER_HOLD: usize = 3;
 /// How long focus and IME notifications are allowed to settle before the state is read.
 const DEBOUNCE_MS: u32 = 250;
 /// How long the worker waits after an action before reading the state back.

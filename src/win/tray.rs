@@ -53,12 +53,7 @@ fn tray_data(hwnd: HWND, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
 /// Adds the tray icon (`add`) or changes it. With `lang_indicator` the icon shows the mode glyph,
 /// otherwise the logo. Returns the new icon handle, which the caller frees with `free_icon` once
 /// it is replaced.
-pub(super) fn show(
-    hwnd: HWND,
-    snapshot: Option<Snapshot>,
-    lang_indicator: bool,
-    add: bool,
-) -> HICON {
+pub fn show(hwnd: HWND, snapshot: Option<Snapshot>, lang_indicator: bool, add: bool) -> HICON {
     // The tooltip is just the tool name: the state is already on the icon and in the input bar.
     // The HUD says "EN", but the tray icon is small, so it shows a single "E" like the macOS one.
     let icon = if lang_indicator {
@@ -79,13 +74,13 @@ pub(super) fn show(
 }
 
 /// Frees an icon that the tray no longer shows.
-pub(super) fn free_icon(icon: HICON) {
+pub fn free_icon(icon: HICON) {
     // SAFETY: the shell has switched to another icon. The old handle is ours to free.
     unsafe { DestroyIcon(icon).ok() };
 }
 
 /// Removes the tray icon.
-pub(super) fn remove(hwnd: HWND) {
+pub fn remove(hwnd: HWND) {
     let data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -167,7 +162,7 @@ fn make_icon(glyph: &str, snapshot: Option<Snapshot>) -> HICON {
 }
 
 /// Shows the tray menu at the cursor and carries out the chosen command.
-pub(super) fn show_menu(hwnd: HWND) {
+pub fn show_menu(hwnd: HWND) {
     // SAFETY: builds, shows and destroys a popup menu on this thread. No `APP` borrow is held, since
     // the menu runs a nested message loop.
     unsafe {

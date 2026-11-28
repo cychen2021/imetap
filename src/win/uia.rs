@@ -131,11 +131,6 @@ pub fn foreground_class() -> String {
     String::from_utf16_lossy(&buf[..len.max(0) as usize])
 }
 
-/// Whether the foreground window belongs to Chromium: Chrome, Edge, and every Electron app.
-pub fn foreground_is_chromium() -> bool {
-    foreground_class().starts_with("Chrome_WidgetWin")
-}
-
 /// Whether a window class is a piece of the Windows shell: the taskbar, the desktop, the task view,
 /// Start, search and the Explorer window. They expose a bare window, but nothing in them is typed into by accident.
 pub fn is_shell_class(class: &str) -> bool {

@@ -32,11 +32,11 @@ fn modifiers(shortcut: &Shortcut) -> HOT_KEY_MODIFIERS {
     flags
 }
 
-pub(super) const HOTKEY_IMES: [Ime; 4] = [Ime::Us, Ime::Pinyin, Ime::Doubao, Ime::Mingkuai];
+pub const HOTKEY_IMES: [Ime; 4] = [Ime::Us, Ime::Pinyin, Ime::Doubao, Ime::Mingkuai];
 
 /// Registers the configured hotkeys. Returns the ids that succeeded. The id is the index in
 /// `HOTKEY_IMES`.
-pub(super) fn register_hotkeys(hwnd: HWND, config: &Config) -> Vec<i32> {
+pub fn register_hotkeys(hwnd: HWND, config: &Config) -> Vec<i32> {
     let mut registered = Vec::new();
     for (id, ime) in HOTKEY_IMES.into_iter().enumerate() {
         let Ok(Some(shortcut)) = config.shortcut(ime) else {
@@ -60,7 +60,7 @@ pub(super) fn register_hotkeys(hwnd: HWND, config: &Config) -> Vec<i32> {
 }
 
 /// Unregisters the hotkeys that `register_hotkeys` registered.
-pub(super) fn unregister_hotkeys(hwnd: HWND, registered: Vec<i32>) {
+pub fn unregister_hotkeys(hwnd: HWND, registered: Vec<i32>) {
     for id in registered {
         // SAFETY: unregisters hotkeys registered by `register_hotkeys`.
         unsafe { UnregisterHotKey(Some(hwnd), id).ok() };

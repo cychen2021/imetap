@@ -21,7 +21,7 @@ const SOURCE_MINGKUAI: &str = "org.mingkuai.inputmethod.Mingkuai.Pinyin";
 
 /// The input methods imetap supports on macOS that are enabled input sources (in the input menu).
 /// When the sources cannot be listed, all of them count as enabled.
-pub(super) fn available() -> Vec<Ime> {
+pub fn available() -> Vec<Ime> {
     let enabled = ffi::enabled_sources();
     [
         (Ime::Us, SOURCE_US),
@@ -35,7 +35,7 @@ pub(super) fn available() -> Vec<Ime> {
 }
 
 /// The input source identifier of an input method.
-pub(super) fn source_id(ime: Ime) -> Option<&'static str> {
+pub fn source_id(ime: Ime) -> Option<&'static str> {
     if !ime.is_enabled() {
         return None;
     }
@@ -49,7 +49,7 @@ pub(super) fn source_id(ime: Ime) -> Option<&'static str> {
 }
 
 /// The input method of an input source.
-pub(super) fn ime_of(source: &str) -> Ime {
+pub fn ime_of(source: &str) -> Ime {
     let ime = known_ime_of(source);
     if ime.is_enabled() { ime } else { Ime::Other }
 }
@@ -73,7 +73,7 @@ fn data_dir() -> Result<PathBuf> {
 }
 
 /// The Chinese input method used last. Doubao when none is recorded.
-pub(super) fn last_chinese() -> Ime {
+pub fn last_chinese() -> Ime {
     data_dir()
         .ok()
         .and_then(|d| fs::read_to_string(d.join("last_chinese")).ok())
@@ -83,7 +83,7 @@ pub(super) fn last_chinese() -> Ime {
 }
 
 /// Records the Chinese input method used last.
-pub(super) fn remember_chinese(ime: Ime) {
+pub fn remember_chinese(ime: Ime) {
     if let Ok(dir) = data_dir() {
         let _ = fs::create_dir_all(&dir);
         let _ = fs::write(dir.join("last_chinese"), ime.name());

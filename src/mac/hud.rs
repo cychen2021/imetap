@@ -23,7 +23,7 @@ const HUD_BOTTOM_MARGIN: f64 = 48.0;
 const STATUS_WINDOW_LEVEL: isize = 25;
 
 /// How often the HUD's brightness is updated.
-pub(super) const FADE_STEP_SECS: f64 = 1.0 / 60.0;
+pub const FADE_STEP_SECS: f64 = 1.0 / 60.0;
 
 /// One appearance of the HUD, stepped by timers.
 #[derive(Clone, Copy)]
@@ -34,7 +34,7 @@ struct HudRun {
     offset_ms: u64,
 }
 
-pub(super) struct Hud {
+pub struct Hud {
     panel: Retained<NSPanel>,
     glyph: Retained<NSTextField>,
     /// The stripe on the left, in the input method's colour.
@@ -48,7 +48,7 @@ pub(super) struct Hud {
 }
 
 impl Hud {
-    pub(super) fn new(mtm: MainThreadMarker) -> Hud {
+    pub fn new(mtm: MainThreadMarker) -> Hud {
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(HUD_WIDTH, HUD_HEIGHT));
         let panel = {
             NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -116,12 +116,7 @@ impl Hud {
 
     /// Shows `snapshot`. Returns true when the caller must start the chain of `step` calls, which
     /// is when none runs yet.
-    pub(super) fn show(
-        &mut self,
-        mtm: MainThreadMarker,
-        config: &HudConfig,
-        snapshot: Snapshot,
-    ) -> bool {
+    pub fn show(&mut self, mtm: MainThreadMarker, config: &HudConfig, snapshot: Snapshot) -> bool {
         let style = config.style(snapshot);
         let colors = style.colors;
         if let Some(layer) = self.panel.contentView().and_then(|view| view.layer()) {
@@ -182,7 +177,7 @@ impl Hud {
 
     /// One step of the fade: sets the brightness. Returns true when another step is due, and false
     /// when the fade is over and the HUD is hidden.
-    pub(super) fn step(&mut self, config: &HudConfig) -> bool {
+    pub fn step(&mut self, config: &HudConfig) -> bool {
         let Some(run) = self.run else { return false };
         let elapsed = run.started.elapsed().as_millis() as u64 + run.offset_ms;
         if run.fade.finished(elapsed) {

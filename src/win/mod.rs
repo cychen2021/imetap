@@ -3,18 +3,20 @@
 //! Everything that touches the Win32 API is in this module tree. The unsafe calls are confined to
 //! thin wrappers with a safety comment.
 
-pub mod app;
+mod app;
 pub mod autostart;
-pub mod doubao;
+mod doubao;
 mod hooks;
 mod hotkeys;
-pub mod hud;
+mod hud;
 pub mod ime;
-pub mod ime_hotkey;
-pub mod mingkuai;
+mod ime_hotkey;
+mod mingkuai;
 mod pipe;
 mod tray;
-pub mod uia;
+mod uia;
+
+pub use app::{is_running, run, running_debug_log, stop};
 
 use std::thread;
 use std::time::Duration;

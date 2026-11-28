@@ -48,7 +48,7 @@ fn open_config_file() -> Result<()> {
 }
 
 /// Shows "E" in the menu bar icon while `english`, and "中" otherwise.
-pub(super) fn show_lang(item: &NSStatusItem, mtm: MainThreadMarker, english: bool) {
+pub fn show_lang(item: &NSStatusItem, mtm: MainThreadMarker, english: bool) {
     if let Some(button) = item.button(mtm) {
         button.setImage(Some(&status_image(english)));
     }
@@ -100,10 +100,7 @@ fn knock_out(text: &NSString, center: NSPoint, font_size: f64) {
 }
 
 /// Puts the status item in the menu bar, with the mode icon (`lang_indicator`) or the logo.
-pub(super) fn make_status_item(
-    mtm: MainThreadMarker,
-    lang_indicator: bool,
-) -> Retained<NSStatusItem> {
+pub fn make_status_item(mtm: MainThreadMarker, lang_indicator: bool) -> Retained<NSStatusItem> {
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
     if let Some(button) = item.button(mtm) {
         let image = if lang_indicator {

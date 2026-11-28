@@ -17,9 +17,9 @@ const KEYCODE_CTRL_LEFT: i64 = 59;
 const KEYCODE_CTRL_RIGHT: i64 = 62;
 
 thread_local! {
-    pub(super) static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
+    pub static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
     /// The hotkeys of `config.toml`.
-    pub(super) static HOTKEYS: RefCell<Vec<Hotkey>> = const { RefCell::new(Vec::new()) };
+    pub static HOTKEYS: RefCell<Vec<Hotkey>> = const { RefCell::new(Vec::new()) };
     static MAIN_TAP: Cell<Option<EventTap>> = const { Cell::new(None) };
     /// The timer that ends the wait for a third Ctrl tap.
     static TRIPLE_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
@@ -30,7 +30,7 @@ thread_local! {
 }
 
 /// Creates the main tap, and the listen-only one when the reminder is on.
-pub(super) fn start_event_tap() {
+pub fn start_event_tap() {
     let events = [
         ffi::LEFT_MOUSE_DOWN,
         ffi::RIGHT_MOUSE_DOWN,

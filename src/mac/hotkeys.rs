@@ -9,10 +9,10 @@ const HOTKEY_IMES: [Ime; 4] = [Ime::Us, Ime::Shuangpin, Ime::Doubao, Ime::Mingku
 const MODIFIER_MASK: u64 = ffi::FLAG_CONTROL | ffi::FLAG_SHIFT | ffi::FLAG_ALT | ffi::FLAG_COMMAND;
 
 /// A hotkey: the key code, the modifier flags and the input method it switches to.
-pub(super) type Hotkey = (u16, u64, Ime);
+pub type Hotkey = (u16, u64, Ime);
 
 /// The hotkeys that `config` sets.
-pub(super) fn from_config(config: &Config) -> Vec<Hotkey> {
+pub fn from_config(config: &Config) -> Vec<Hotkey> {
     HOTKEY_IMES
         .into_iter()
         .filter_map(|ime| {
@@ -26,7 +26,7 @@ pub(super) fn from_config(config: &Config) -> Vec<Hotkey> {
 }
 
 /// The input method of the hotkey that a key press with `code` and `flags` hits.
-pub(super) fn find(hotkeys: &[Hotkey], code: i64, flags: u64) -> Option<Ime> {
+pub fn find(hotkeys: &[Hotkey], code: i64, flags: u64) -> Option<Ime> {
     hotkeys
         .iter()
         .find(|(k, f, _)| *k as i64 == code && flags & MODIFIER_MASK == *f)

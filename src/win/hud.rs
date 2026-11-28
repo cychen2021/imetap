@@ -179,7 +179,7 @@ fn rgb([r, g, b]: Rgb) -> COLORREF {
 /// Draws `text` centred in `area` with a font of the given pixel height.
 ///
 /// SAFETY: `hdc` must be a valid device context.
-pub(super) unsafe fn draw_text(
+pub unsafe fn draw_text(
     hdc: windows::Win32::Graphics::Gdi::HDC,
     text: &str,
     mut area: RECT,

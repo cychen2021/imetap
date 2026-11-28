@@ -39,7 +39,7 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// `None` when the reminder is off. The event taps touch it, so it is kept out of `STATE`.
-    pub(super) static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
+    pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
     /// The next probe shows the HUD even if nothing changed.
     static REMIND_PENDING: Cell<bool> = const { Cell::new(false) };
 }
@@ -85,7 +85,7 @@ pub fn run(config: Config) -> Result<()> {
 }
 
 /// What a hotkey or a Ctrl tap asks for.
-pub(super) enum Action {
+pub enum Action {
     Set(Ime),
     Toggle,
     /// Show the HUD without changing anything.
@@ -95,7 +95,7 @@ pub(super) enum Action {
 /// Performs an action on the main queue, after the current callback returns. The event tap calls
 /// this: every key waits while the tap callback runs, and an action can block for up to the
 /// Mingkuai call timeout when its server is busy.
-pub(super) fn act_later(action: Action) {
+pub fn act_later(action: Action) {
     ffi::run_on_main(move || act(action));
 }
 
@@ -219,7 +219,7 @@ fn remind() {
 }
 
 /// Feeds key or mouse activity to the reminder.
-pub(super) fn note_activity() {
+pub fn note_activity() {
     let resumed = REMINDER.with(|r| {
         r.borrow_mut()
             .as_mut()

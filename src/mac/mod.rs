@@ -8,16 +8,17 @@
 //! Chinese one, exactly as `ime.lua` does. Mingkuai is the exception: it has a mode in its server,
 //! so the double-tap switches that mode.
 
-pub mod app;
+mod app;
 pub mod autostart;
 mod ffi;
 mod hooks;
 mod hotkeys;
 mod hud;
 mod ime;
-pub(crate) mod mingkuai;
+mod mingkuai;
 mod tray;
 
+pub use app::run;
 pub use autostart::{is_enabled as autostart_enabled, set as set_autostart};
 
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -126,7 +127,7 @@ static INSTANCE: OnceLock<File> = OnceLock::new();
 
 /// Takes the single-instance lock and records this process's PID, and on a second line whether it
 /// writes the debug log. Fails if another instance holds it.
-pub(crate) fn claim_pid() -> Result<()> {
+fn claim_pid() -> Result<()> {
     let mut file = open_lock()?;
     match file.try_lock() {
         Ok(()) => {}

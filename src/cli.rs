@@ -339,17 +339,13 @@ mod platform {
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, PCWSTR, w};
 
-    use crate::config::Config;
     use crate::daemon_path::daemon_exe;
     use crate::state::Ime;
-    use crate::win::{Engine, app, autostart, ime, init_com};
+    use crate::win::{Engine, autostart, ime, init_com};
+    pub use crate::win::{is_running, run, running_debug_log, stop};
 
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    pub fn running_debug_log() -> Option<bool> {
-        app::running_debug_log()
-    }
 
     /// The supported input methods that the system offers.
     pub fn available_imes() -> Vec<Ime> {
@@ -359,18 +355,6 @@ mod platform {
     pub fn engine() -> Engine {
         init_com();
         Engine::new()
-    }
-
-    pub fn run(config: Config) -> Result<()> {
-        app::run(config)
-    }
-
-    pub fn is_running() -> bool {
-        app::is_running()
-    }
-
-    pub fn stop() -> Result<bool> {
-        app::stop()
     }
 
     pub fn start() -> Result<()> {
@@ -414,20 +398,13 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use anyhow::Result;
-
-    use crate::config::Config;
     pub use crate::mac::{
-        Engine, autostart_enabled, available_imes, is_running, open, running_debug_log,
+        Engine, autostart_enabled, available_imes, is_running, open, run, running_debug_log,
         set_autostart, start, stop,
     };
 
     pub fn engine() -> Engine {
         Engine::new()
-    }
-
-    pub fn run(config: Config) -> Result<()> {
-        crate::mac::app::run(config)
     }
 }
 

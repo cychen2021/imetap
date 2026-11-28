@@ -32,31 +32,31 @@ const LLKHF_INJECTED: u32 = 0x10;
 const LLMHF_INJECTED: u32 = 0x01;
 
 thread_local! {
-    pub(super) static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
+    pub static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
     /// The main window, as an integer handle.
-    pub(super) static MAIN: Cell<isize> = const { Cell::new(0) };
-    pub(super) static TAP_ENABLED: Cell<bool> = const { Cell::new(false) };
+    pub static MAIN: Cell<isize> = const { Cell::new(0) };
+    pub static TAP_ENABLED: Cell<bool> = const { Cell::new(false) };
     /// Keys typed while a double tap is applied.
-    pub(super) static HOLD: RefCell<KeyHold> = RefCell::new(KeyHold::default());
-    pub(super) static HOLD_ENABLED: Cell<bool> = const { Cell::new(false) };
+    pub static HOLD: RefCell<KeyHold> = RefCell::new(KeyHold::default());
+    pub static HOLD_ENABLED: Cell<bool> = const { Cell::new(false) };
     /// `None` when the reminder is off.
-    pub(super) static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
+    pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
     /// The last check found focus outside a text field, so focus events, key presses and clicks
     /// trigger a new one.
-    pub(super) static WAIT_FOR_TEXT: Cell<bool> = const { Cell::new(false) };
+    pub static WAIT_FOR_TEXT: Cell<bool> = const { Cell::new(false) };
     /// The next debounced read shows the HUD even if nothing changed.
-    pub(super) static REMIND_PENDING: Cell<bool> = const { Cell::new(false) };
+    pub static REMIND_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The low-level and WinEvent hooks. Removed on drop.
-pub(super) struct Hooks {
+pub struct Hooks {
     keyboard: Option<HHOOK>,
     mouse: Option<HHOOK>,
     events: Vec<HWINEVENTHOOK>,
 }
 
 impl Hooks {
-    pub(super) fn install(config: &Config, instance: HINSTANCE) -> Hooks {
+    pub fn install(config: &Config, instance: HINSTANCE) -> Hooks {
         // SAFETY: the hook procedures below are `extern "system"` functions that stay valid.
         unsafe {
             let (mut keyboard, mut mouse) = (None, None);
