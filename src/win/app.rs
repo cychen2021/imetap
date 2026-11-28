@@ -7,7 +7,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::mem;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -205,29 +204,21 @@ fn send(job: Job) {
 /// tries again every few seconds.
 fn spawn_mingkuai_watcher(main: isize) {
     thread::spawn(move || {
-        loop {
-            // The first message is the mode at the time of the connection, not a change.
-            let mut first = true;
-            let result = mingkuai::watch(|chinese| {
-                debug::log(|| format!("mingkuai mode chinese={chinese} first={first}"));
-                if !mem::replace(&mut first, false) {
-                    // SAFETY: posting to the main window handle, which outlives this thread.
-                    unsafe {
-                        PostMessageW(
-                            Some(HWND(main as *mut _)),
-                            WM_MINGKUAI,
-                            WPARAM(0),
-                            LPARAM(0),
-                        )
-                        .ok()
-                    };
-                }
-            });
-            if let Err(e) = result {
-                debug::log(|| format!("mingkuai watch: {e:#}"));
-            }
-            thread::sleep(Duration::from_secs(5));
-        }
+        mingkuai_wire::keep_watching(
+            |on_mode| mingkuai::watch(on_mode),
+            || {
+                // SAFETY: posting to the main window handle, which outlives this thread.
+                unsafe {
+                    PostMessageW(
+                        Some(HWND(main as *mut _)),
+                        WM_MINGKUAI,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                    .ok()
+                };
+            },
+        )
     });
 }
 

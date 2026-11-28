@@ -4,9 +4,7 @@
 //! Everything runs on the main run loop, apart from the thread that watches the mode of Mingkuai.
 
 use std::cell::{Cell, RefCell};
-use std::mem;
 use std::thread;
-use std::time::Duration;
 
 use anyhow::Result;
 use objc2::rc::Retained;
@@ -172,20 +170,10 @@ fn probe(reading: Reading) {
 /// every few seconds.
 fn spawn_mingkuai_watcher() {
     thread::spawn(|| {
-        loop {
-            // The first message is the mode at the time of the connection, not a change.
-            let mut first = true;
-            let result = mingkuai::watch(|chinese| {
-                debug::log(|| format!("mingkuai mode chinese={chinese} first={first}"));
-                if !mem::replace(&mut first, false) {
-                    ffi::run_on_main(mingkuai_mode_changed);
-                }
-            });
-            if let Err(e) = result {
-                debug::log(|| format!("mingkuai watch: {e:#}"));
-            }
-            thread::sleep(Duration::from_secs(5));
-        }
+        mingkuai_wire::keep_watching(
+            |on_mode| mingkuai::watch(on_mode),
+            || ffi::run_on_main(mingkuai_mode_changed),
+        )
     });
 }
 
