@@ -24,7 +24,6 @@ None (no questions).
 ## Not as asked
 
 - Where the two copies differed, `HudRule` follows one of them. A new Mingkuai mode now shows the HUD on Windows only when the state changed and Mingkuai is active, as macOS did. Before, Windows showed it whenever Mingkuai was active, so a Ctrl double tap in Mingkuai showed the HUD twice (once for the toggle, once for the reported mode).
-- `HudRule` is in `src/state.rs`, as the review suggested, next to `Snapshot`, not in `src/hud/`.
 
 ## Checks
 
