@@ -6,7 +6,7 @@
 //! for at least `dwell_secs` without the HUD appearing meanwhile, whether or not the input method
 //! differs in the next window.
 //!
-//! Like `tap`, it is a pure state machine fed with timestamps in milliseconds, shared by both
+//! Like `input::tap`, it is a pure state machine fed with timestamps in milliseconds, shared by both
 //! platforms and tested without either.
 
 use std::time::{SystemTime, UNIX_EPOCH};

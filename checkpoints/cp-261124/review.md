@@ -7,8 +7,8 @@ Checks: `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test` (67 test
 
 - Windows core: tray, hotkeys, Ctrl double and triple tap, HUD with fade, input method and mode reading (Microsoft Pinyin through UI Automation and the system toggle hotkey, Doubao through its pipe).
 - Text field rule: on a window switch the HUD waits for a text field (`src/win/uia.rs`, `src/state.rs`), with Chromium and Explorer special cases.
-- Key hold: keys typed during a double tap are held and replayed (`src/hold.rs`).
-- Reminder: HUD after idling or after a long stay in one window (`src/reminder.rs`).
+- Key hold: keys typed during a double tap are held and replayed (`src/input/hold.rs`).
+- Reminder: HUD after idling or after a long stay in one window (`src/hud/reminder.rs`).
 - macOS port (`src/mac/`): event taps, HUD panel, status item, login item, signed app bundle from `scripts/install.py`. Compiles only, never run.
 - Config: `enable` list, `[tray]`, `[hud.ime_labels]` and `[hud.ime_colors]`, labels and colours derived for unknown input methods.
 - Hidden Mingkuai support on both platforms (`src/mingkuai.rs`, `src/win/mingkuai.rs`, `src/mac/mingkuai.rs`).

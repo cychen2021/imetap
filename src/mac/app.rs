@@ -18,10 +18,10 @@ use super::hud::{FADE_STEP_SECS, Hud};
 use super::{Engine, claim_pid, hotkeys, mingkuai, tray};
 use crate::config::Config;
 use crate::debug;
+use crate::hud::reminder::{Reminder, now_ms};
+use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
-use crate::reminder::{Reminder, now_ms};
 use crate::state::{Ime, Snapshot};
-use crate::tap::TapDetector;
 
 /// How long input-source and focus notifications may settle before the state is read.
 const DEBOUNCE_SECS: f64 = 0.25;

@@ -34,11 +34,11 @@ use super::hud::Hud;
 use super::{Engine, ime_hotkey, init_com, mingkuai, tray, uia};
 use crate::config::Config;
 use crate::debug;
-use crate::hold::HeldKey;
+use crate::hud::reminder::{Reminder, now_ms};
+use crate::input::hold::HeldKey;
+use crate::input::tap::{Tap, TapDetector};
 use crate::protocol::mingkuai as mingkuai_wire;
-use crate::reminder::{Reminder, now_ms};
 use crate::state::{Ime, Snapshot, text_field_change};
-use crate::tap::{Tap, TapDetector};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 /// The worker finished a job and queued an outcome.

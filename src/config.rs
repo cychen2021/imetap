@@ -13,10 +13,10 @@ use anyhow::{Context, Result, bail};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
-use crate::fade::Fade;
-use crate::reminder::ReminderMode;
+use crate::hud::fade::Fade;
+use crate::hud::reminder::ReminderMode;
+use crate::input::tap::TapDetector;
 use crate::state::{Color, HudColors, HudStyle, Ime, Snapshot, color_for_name, label_for_name};
-use crate::tap::TapDetector;
 
 /// Modifier keys of a [`Shortcut`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

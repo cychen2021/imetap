@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::core::HSTRING;
 
-use crate::hold::HeldKey;
+use crate::input::hold::HeldKey;
 
 const KEY: &str = r"Control Panel\Input Method\Hot Keys\00000010";
 

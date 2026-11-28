@@ -1,7 +1,5 @@
 //! The HUD: a translucent, click-through panel near the bottom of the screen with keyboard focus.
 
-use std::time::Instant;
-
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSFont, NSPanel, NSScreen, NSTextAlignment, NSTextField, NSView,
@@ -10,29 +8,19 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString, ns_string};
 
 use crate::config::HudConfig;
-use crate::fade::Fade;
+use crate::hud::{Appearance, BOTTOM_MARGIN, CORNER_RADIUS, HEIGHT, STRIPE, WIDTH};
 use crate::state::{Color, Rgb, Snapshot};
 
-/// The HUD's size in points.
-const HUD_WIDTH: f64 = 240.0;
-/// Width of the stripe on the left that names the input method.
-const HUD_STRIPE: f64 = 60.0;
-const HUD_HEIGHT: f64 = 100.0;
-const HUD_BOTTOM_MARGIN: f64 = 48.0;
+/// The HUD's sizes in points.
+const HUD_WIDTH: f64 = WIDTH as f64;
+const HUD_STRIPE: f64 = STRIPE as f64;
+const HUD_HEIGHT: f64 = HEIGHT as f64;
+const HUD_BOTTOM_MARGIN: f64 = BOTTOM_MARGIN as f64;
 /// `NSStatusWindowLevel`.
 const STATUS_WINDOW_LEVEL: isize = 25;
 
 /// How often the HUD's brightness is updated.
 pub const FADE_STEP_SECS: f64 = 1.0 / 60.0;
-
-/// One appearance of the HUD, stepped by timers.
-#[derive(Clone, Copy)]
-struct HudRun {
-    fade: Fade,
-    started: Instant,
-    /// How far into the curve it began (non-zero when it took over from one still visible).
-    offset_ms: u64,
-}
 
 pub struct Hud {
     panel: Retained<NSPanel>,
@@ -42,7 +30,7 @@ pub struct Hud {
     /// The input method's label on the stripe.
     stripe_label: Retained<NSTextField>,
     /// The current appearance. `Some` while a chain of step timers runs.
-    run: Option<HudRun>,
+    run: Option<Appearance>,
     /// The last brightness, from 0.0 to 1.0.
     level: f32,
 }
@@ -95,7 +83,7 @@ impl Hud {
         if let Some(view) = panel.contentView() {
             view.setWantsLayer(true);
             if let Some(layer) = view.layer() {
-                layer.setCornerRadius(24.0);
+                layer.setCornerRadius(CORNER_RADIUS as f64);
                 // Clip the stripe to the rounded corners.
                 layer.setMasksToBounds(true);
                 layer.setBackgroundColor(Some(&ns_color(Color::Black.fill()).CGColor()));
@@ -156,22 +144,14 @@ impl Hud {
             self.panel.setFrameOrigin(origin);
         }
         // Showing again while still visible carries on from the current brightness.
-        let fade = config.fade();
-        let offset_ms = if self.panel.isVisible() {
-            fade.start_for(self.level)
-        } else {
-            0
-        };
-        self.level = fade.level(offset_ms);
+        let level_now = self.panel.isVisible().then_some(self.level);
+        let appearance = Appearance::start(config.fade(), level_now);
+        self.level = appearance.level().unwrap_or(0.0);
         self.panel
             .setAlphaValue(config.opacity as f64 * self.level as f64);
         self.panel.orderFrontRegardless();
         let running = self.run.is_some();
-        self.run = Some(HudRun {
-            fade,
-            started: Instant::now(),
-            offset_ms,
-        });
+        self.run = Some(appearance);
         !running
     }
 
@@ -179,14 +159,13 @@ impl Hud {
     /// when the fade is over and the HUD is hidden.
     pub fn step(&mut self, config: &HudConfig) -> bool {
         let Some(run) = self.run else { return false };
-        let elapsed = run.started.elapsed().as_millis() as u64 + run.offset_ms;
-        if run.fade.finished(elapsed) {
+        let Some(level) = run.level() else {
             self.panel.orderOut(None);
             self.level = 0.0;
             self.run = None;
             return false;
-        }
-        self.level = run.fade.level(elapsed);
+        };
+        self.level = level;
         self.panel
             .setAlphaValue(config.opacity as f64 * self.level as f64);
         true

@@ -16,9 +16,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::app::{TIMER_HOLD, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TRIPLE_TAP};
 use crate::config::Config;
-use crate::hold::{HeldKey, KeyHold};
-use crate::reminder::{Reminder, now_ms};
-use crate::tap::{Key, Tap, TapDetector};
+use crate::hud::reminder::{Reminder, now_ms};
+use crate::input::hold::{HeldKey, KeyHold};
+use crate::input::tap::{Key, Tap, TapDetector};
 
 /// The longest keys are held back.
 const HOLD_TIMEOUT_MS: u32 = 1000;

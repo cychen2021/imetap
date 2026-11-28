@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use super::app::{Action, REMINDER, act_later, note_activity};
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
-use crate::tap::{Key, Tap, TapDetector};
+use crate::input::tap::{Key, Tap, TapDetector};
 
 const KEYCODE_CTRL_LEFT: i64 = 59;
 const KEYCODE_CTRL_RIGHT: i64 = 62;
