@@ -25,7 +25,7 @@ None (no questions).
 - `0ecc692` (M2, M3): `config::ensure_file` writes the default config when missing and returns the path. `imetap init`, `imetap config edit` and both tray menus use it. The Windows `ShellExecuteW` call is now one `win::open`, used by the CLI and the tray, which fails when the call returns an error code (32 or less). `mac::open` now also fails when `open` exits with an error.
 - `7b7577a` (M6): `show` is now `changed` in `win::app::drain`.
 - `5bfb58c` (M7): the keyboard and mouse hooks are also installed when `hud.wait_for_text_field` and `hud.on_window_switch` are on (the same condition under which the HUD waits for a text field).
-- `8426179` (M8): `ffi::Timer` owns its reference to the run loop timer and releases it on drop. The debounce and triple tap timers are dropped when they fire or are replaced, so they no longer leak.
+- `8426179` (M8): `ffi::Timer` owns its reference to the run loop timer and releases it on drop. The triple tap timer is dropped when it fires, and the debounce timer when the next one replaces it, so at most one fired timer is kept instead of one per event.
 - `da5e2f8` (M9): the Mingkuai config test keeps the checks that the template hides Mingkuai, that its hotkey follows `enabled` and that an empty label is rejected. The default value and `unknown = 1` checks are gone.
 - `review.md`: M1 to M3 and M6 to M9 are marked done, and the line numbers of Where to Look - 2 are updated.
 
