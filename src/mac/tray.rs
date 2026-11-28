@@ -78,7 +78,7 @@ fn status_image(english: bool) -> Retained<NSImage> {
     image
 }
 
-/// The menu bar icon for `tray.enable_lang_indicator = false`: the logo drawn for the menu bar
+/// The menu bar icon for `tray.lang_indicator = false`: the logo drawn for the menu bar
 /// (`assets/mac/menubar.svg`, an outlined pill), as a template image at 2x.
 fn logo_image() -> Retained<NSImage> {
     const LOGO: &[u8] = include_bytes!("../../assets/mac/menubar.png");

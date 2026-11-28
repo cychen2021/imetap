@@ -5,7 +5,7 @@
 # "all_available" for those the system offers (added in its input settings), or a list such as
 # ["us", "doubao"]. One left out gets no hotkey, cannot be set, and shows on the HUD as an unknown
 # input method.
-enable = "all_available"
+imes = "all_available"
 
 [tap]
 # Double-tap Ctrl to toggle Chinese/English. Triple-tap it to show the HUD without changing anything.
@@ -70,7 +70,7 @@ other = "其"
 [tray]
 # The tray icon (the menu bar icon on macOS) shows "中" or "E" by the current language. When false it
 # always shows the imetap logo.
-enable_lang_indicator = true
+lang_indicator = true
 
 [reminder]
 # Show the HUD again when the input method may have been forgotten.

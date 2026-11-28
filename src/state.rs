@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde::Deserialize;
 
-/// The input methods that `enable` leaves on. All four until `cli` applies `enable`.
+/// The input methods that `imes` leaves on. All four until `cli` applies `imes`.
 static ENABLED_MASK: AtomicU8 = AtomicU8::new(0b1111);
 
 /// The input methods the tool knows about.
@@ -22,7 +22,7 @@ pub enum Ime {
     Doubao,
     /// Apple Shuangpin (macOS).
     Shuangpin,
-    /// Mingkuai (Windows). Known only when `mingkuai-integrate.enable` is set.
+    /// Mingkuai (Windows). Known only when `mingkuai_integrate.enabled` is set.
     Mingkuai,
     /// Anything else (another layout or IME).
     Other,
@@ -64,18 +64,18 @@ impl Ime {
     }
 
     /// Sets which of the input methods `us`, `pinyin`, `doubao` and `shuangpin` imetap handles, from
-    /// the top-level `enable` key of `config.toml`. The others count as unknown input methods.
+    /// the top-level `imes` key of `config.toml`. The others count as unknown input methods.
     pub fn set_enabled(list: &[Ime]) {
         let mask = list.iter().fold(0, |m, ime| m | ime.bit());
         ENABLED_MASK.store(mask, Ordering::Relaxed);
     }
 
-    /// Whether `enable` can turn this input method on or off.
+    /// Whether `imes` can turn this input method on or off.
     pub fn is_governed(self) -> bool {
         self.bit() != 0
     }
 
-    /// Whether imetap handles this input method. Mingkuai and `Other` are not governed by `enable`.
+    /// Whether imetap handles this input method. Mingkuai and `Other` are not governed by `imes`.
     pub fn is_enabled(self) -> bool {
         self.bit() == 0 || ENABLED_MASK.load(Ordering::Relaxed) & self.bit() != 0
     }

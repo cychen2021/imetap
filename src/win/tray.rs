@@ -102,7 +102,7 @@ fn icon_color(snapshot: Option<Snapshot>) -> COLORREF {
     }
 }
 
-/// The imetap logo as a 32 x 32 icon, for `tray.enable_lang_indicator = false`.
+/// The imetap logo as a 32 x 32 icon, for `tray.lang_indicator = false`.
 fn logo_icon() -> HICON {
     const LOGO: &[u8] = include_bytes!("../../assets/tray.png");
     // SAFETY: the bytes are a PNG icon image that lives for the whole program. The icon owns a copy.

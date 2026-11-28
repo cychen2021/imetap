@@ -421,7 +421,7 @@ fn update_tray(hwnd: HWND, snapshot: Option<Snapshot>, add: bool) {
     let lang_indicator = APP.with(|a| {
         a.borrow()
             .as_ref()
-            .is_none_or(|app| app.config.tray.enable_lang_indicator)
+            .is_none_or(|app| app.config.tray.lang_indicator)
     });
     let icon = tray::show(hwnd, snapshot, lang_indicator, add);
     let old = APP.with(|a| {

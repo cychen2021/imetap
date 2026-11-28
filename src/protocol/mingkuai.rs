@@ -1,7 +1,7 @@
 //! The wire format of the Mingkuai server (`mingkuaid`), for reading and setting its
 //! Chinese/English mode.
 //!
-//! The support is hidden: it is on only when `mingkuai-integrate.enable` is true in
+//! The support is hidden: it is on only when `mingkuai_integrate.enabled` is true in
 //! `config.toml`. When it is off, Mingkuai counts as an unknown input method.
 //!
 //! ```text
@@ -27,7 +27,7 @@ pub const MAX_REPLY_LEN: usize = 1 << 20;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Turns the Mingkuai support on or off, from `mingkuai-integrate.enable`.
+/// Turns the Mingkuai support on or off, from `mingkuai_integrate.enabled`.
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
 }

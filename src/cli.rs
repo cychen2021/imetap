@@ -118,8 +118,8 @@ enum ConfigAction {
 /// and `daemon reload` report the error.
 fn read_global_settings() {
     if let Some(Ok(config)) = config::config_path().map(|path| Config::load(&path)) {
-        mingkuai::set_enabled(config.mingkuai.enable);
-        Ime::set_enabled(&config.enable.resolve(platform::available_imes));
+        mingkuai::set_enabled(config.mingkuai.enabled);
+        Ime::set_enabled(&config.imes.resolve(platform::available_imes));
     }
 }
 

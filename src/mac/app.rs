@@ -60,7 +60,7 @@ pub fn run(config: Config) -> Result<()> {
         REMINDER.with(|cell| *cell.borrow_mut() = Some(reminder));
     }
 
-    let status_item = tray::make_status_item(mtm, config.tray.enable_lang_indicator);
+    let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
     let hud = Hud::new(mtm);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
@@ -135,7 +135,7 @@ fn act(action: Action) {
 /// language indicator is off).
 fn set_last(state: &mut State, snapshot: Snapshot) {
     let english = is_english(snapshot);
-    if state.config.tray.enable_lang_indicator && state.last.map(is_english) != Some(english) {
+    if state.config.tray.lang_indicator && state.last.map(is_english) != Some(english) {
         tray::show_lang(&state.status_item, state.mtm, english);
     }
     state.last = Some(snapshot);

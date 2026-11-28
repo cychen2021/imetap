@@ -158,7 +158,7 @@ pub struct HudConfig {
     /// The big label on the stripe, by input method.
     pub ime_labels: ImeLabels,
     /// Stripe colour and label of Mingkuai. Not a key of `[hud]`: `Config::parse` copies them
-    /// from the hidden `[mingkuai-integrate]`.
+    /// from the hidden `[mingkuai_integrate]`.
     #[serde(skip)]
     pub mingkuai: (Color, String),
 }
@@ -308,13 +308,13 @@ impl Default for ReminderConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct TrayConfig {
     /// Whether the icon follows the language: "中" or "E". When false it always shows the logo.
-    pub enable_lang_indicator: bool,
+    pub lang_indicator: bool,
 }
 
 impl Default for TrayConfig {
     fn default() -> Self {
         Self {
-            enable_lang_indicator: true,
+            lang_indicator: true,
         }
     }
 }
@@ -325,21 +325,21 @@ impl Default for TrayConfig {
 pub struct Config {
     /// The input methods imetap handles, among `us`, `pinyin`, `doubao` and `shuangpin`. The
     /// others count as unknown input methods. Mingkuai is not governed by it.
-    pub enable: Enable,
+    pub imes: Imes,
     pub tap: TapConfig,
     pub hotkeys: HotkeyConfig,
     pub hud: HudConfig,
     pub tray: TrayConfig,
     pub reminder: ReminderConfig,
     /// The hidden Mingkuai support. It is not in `config.example.toml`.
-    #[serde(rename = "mingkuai-integrate")]
+    #[serde(rename = "mingkuai_integrate")]
     pub mingkuai: MingkuaiConfig,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            enable: Enable::AllAvailable,
+            imes: Imes::AllAvailable,
             tap: TapConfig::default(),
             hotkeys: HotkeyConfig::default(),
             hud: HudConfig::default(),
@@ -350,27 +350,27 @@ impl Default for Config {
     }
 }
 
-/// The top-level `enable` key: `"all_available"` or a list of input methods.
+/// The top-level `imes` key: `"all_available"` or a list of input methods.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Enable {
+pub enum Imes {
     /// The input methods that this platform supports and the system offers.
     AllAvailable,
     /// The listed input methods.
     List(Vec<Ime>),
 }
 
-impl Enable {
+impl Imes {
     /// The input methods to handle. `available` lists those the system offers and is called only
     /// for `AllAvailable`.
     pub fn resolve(&self, available: impl FnOnce() -> Vec<Ime>) -> Vec<Ime> {
         match self {
-            Enable::AllAvailable => available(),
-            Enable::List(list) => list.clone(),
+            Imes::AllAvailable => available(),
+            Imes::List(list) => list.clone(),
         }
     }
 }
 
-impl<'de> Deserialize<'de> for Enable {
+impl<'de> Deserialize<'de> for Imes {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -380,7 +380,7 @@ impl<'de> Deserialize<'de> for Enable {
         }
         const EXPECTED: &str = r#"expected "all_available" or a list such as ["us", "doubao"]"#;
         match Raw::deserialize(deserializer).map_err(|_| D::Error::custom(EXPECTED))? {
-            Raw::Word(word) if word == "all_available" => Ok(Enable::AllAvailable),
+            Raw::Word(word) if word == "all_available" => Ok(Imes::AllAvailable),
             Raw::Word(word) => Err(D::Error::custom(format!(
                 "unknown value `{word}`, {EXPECTED}"
             ))),
@@ -396,17 +396,17 @@ impl<'de> Deserialize<'de> for Enable {
                         })
                 })
                 .collect::<std::result::Result<_, _>>()
-                .map(Enable::List),
+                .map(Imes::List),
         }
     }
 }
 
-/// `[mingkuai-integrate]`: the hidden Mingkuai support. Off by default.
+/// `[mingkuai_integrate]`: the hidden Mingkuai support. Off by default.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct MingkuaiConfig {
     /// Whether imetap knows Mingkuai. When false, Mingkuai counts as an unknown input method.
-    pub enable: bool,
+    pub enabled: bool,
     /// The hotkey that switches to Mingkuai. Empty disables it.
     pub hotkey: String,
     /// The colour of its stripe on the HUD.
@@ -418,7 +418,7 @@ pub struct MingkuaiConfig {
 impl Default for MingkuaiConfig {
     fn default() -> Self {
         Self {
-            enable: false,
+            enabled: false,
             hotkey: String::new(),
             color: Color::Teal,
             label: "明".into(),
@@ -444,7 +444,7 @@ impl Config {
         }
     }
 
-    /// The shortcut bound to an input method. `None` when it has none, or when `enable` turned the
+    /// The shortcut bound to an input method. `None` when it has none, or when `imes` turned the
     /// input method off (`Ime::set_enabled`, which `cli` calls at start).
     pub fn shortcut(&self, ime: Ime) -> Result<Option<Shortcut>> {
         if !ime.is_enabled() {
@@ -454,7 +454,7 @@ impl Config {
             Ime::Us => &self.hotkeys.us,
             Ime::Pinyin | Ime::Shuangpin => &self.hotkeys.chinese,
             Ime::Doubao => &self.hotkeys.doubao,
-            Ime::Mingkuai if self.mingkuai.enable => &self.mingkuai.hotkey,
+            Ime::Mingkuai if self.mingkuai.enabled => &self.mingkuai.hotkey,
             Ime::Mingkuai | Ime::Other => return Ok(None),
         };
         if text.trim().is_empty() {
@@ -485,7 +485,7 @@ impl Config {
             }
         }
         if !(1..=2).contains(&self.mingkuai.label.chars().count()) {
-            bail!("mingkuai-integrate.label must be one or two characters");
+            bail!("mingkuai_integrate.label must be one or two characters");
         }
         if self.reminder.idle_secs == 0 || self.reminder.dwell_secs == 0 {
             bail!("reminder.idle_secs and reminder.dwell_secs must be at least 1");
@@ -655,31 +655,31 @@ mod tests {
     #[test]
     fn enable_takes_all_available_or_a_list() {
         let available = || vec![Ime::Us, Ime::Doubao];
-        assert_eq!(Config::default().enable.resolve(available), available());
-        let c = Config::parse("enable = \"all_available\"\n").unwrap();
-        assert_eq!(c.enable.resolve(available), available());
-        let c = Config::parse("enable = [\"us\", \"pinyin\"]\n").unwrap();
-        assert_eq!(c.enable.resolve(available), [Ime::Us, Ime::Pinyin]);
-        assert!(Config::parse("enable = \"all\"\n").is_err());
-        assert!(Config::parse("enable = [\"nope\"]\n").is_err());
-        assert!(Config::parse("enable = [\"mingkuai\"]\n").is_err());
-        assert!(Config::parse("enable = 3\n").is_err());
+        assert_eq!(Config::default().imes.resolve(available), available());
+        let c = Config::parse("imes = \"all_available\"\n").unwrap();
+        assert_eq!(c.imes.resolve(available), available());
+        let c = Config::parse("imes = [\"us\", \"pinyin\"]\n").unwrap();
+        assert_eq!(c.imes.resolve(available), [Ime::Us, Ime::Pinyin]);
+        assert!(Config::parse("imes = \"all\"\n").is_err());
+        assert!(Config::parse("imes = [\"nope\"]\n").is_err());
+        assert!(Config::parse("imes = [\"mingkuai\"]\n").is_err());
+        assert!(Config::parse("imes = 3\n").is_err());
     }
 
     #[test]
     fn the_mingkuai_support_is_hidden_and_off_by_default() {
         let c = Config::default();
-        assert!(!c.mingkuai.enable);
+        assert!(!c.mingkuai.enabled);
         assert!(!DEFAULT_TOML.contains("mingkuai"));
         assert_eq!(c.shortcut(Ime::Mingkuai).unwrap(), None);
-        let text = "[mingkuai-integrate]\nenable = true\nhotkey = \"Ctrl+Shift+M\"\ncolor = \"pink\"\nlabel = \"明快\"\n";
+        let text = "[mingkuai_integrate]\nenabled = true\nhotkey = \"Ctrl+Shift+M\"\ncolor = \"pink\"\nlabel = \"明快\"\n";
         let c = Config::parse(text).unwrap();
-        assert!(c.mingkuai.enable);
+        assert!(c.mingkuai.enabled);
         assert!(c.shortcut(Ime::Mingkuai).unwrap().is_some());
         let style = c.hud.style(Snapshot::new(Ime::Mingkuai, Some(true)));
         assert_eq!(style.label, "明快");
-        assert!(Config::parse("[mingkuai-integrate]\nlabel = \"\"\n").is_err());
-        assert!(Config::parse("[mingkuai-integrate]\nunknown = 1\n").is_err());
+        assert!(Config::parse("[mingkuai_integrate]\nlabel = \"\"\n").is_err());
+        assert!(Config::parse("[mingkuai_integrate]\nunknown = 1\n").is_err());
     }
 
     #[test]

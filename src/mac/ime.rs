@@ -16,7 +16,7 @@ use crate::state::Ime;
 const SOURCE_US: &str = "com.apple.keylayout.US";
 const SOURCE_DOUBAO: &str = "com.bytedance.inputmethod.doubaoime.pinyin";
 const SOURCE_SHUANGPIN: &str = "com.apple.inputmethod.SCIM.Shuangpin";
-/// The input mode of Mingkuai. Known only when `mingkuai-integrate.enable` is set.
+/// The input mode of Mingkuai. Known only when `mingkuai_integrate.enabled` is set.
 const SOURCE_MINGKUAI: &str = "org.mingkuai.inputmethod.Mingkuai.Pinyin";
 
 /// The input methods imetap supports on macOS that are enabled input sources (in the input menu).
