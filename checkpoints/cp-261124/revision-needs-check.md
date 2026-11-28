@@ -16,7 +16,7 @@ None (no questions).
 
 ## Done
 
-- C1 and C2 are marked as dropped in `review.md`. No code changes. `CLAUDE.md` still says the macOS port has never been run, which stays true.
+- C1 and C2 are marked as dropped in `review.md`. No code changes. (`CLAUDE.md` then said the macOS port had never been run. That was wrong and is removed in revision-where-to-look-1.md.)
 
 ## Not as asked
 

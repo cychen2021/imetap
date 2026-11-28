@@ -9,7 +9,7 @@ Checks: `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test` (67 test
 - Text field rule: on a window switch the HUD waits for a text field (`src/win/uia.rs`, `src/state.rs`), with Chromium and Explorer special cases.
 - Key hold: keys typed during a double tap are held and replayed (`src/input/hold.rs`).
 - Reminder: HUD after idling or after a long stay in one window (`src/hud/reminder.rs`).
-- macOS port (`src/mac/`): event taps, HUD panel, status item, login item, signed app bundle from `scripts/install.py`. Compiles only, never run.
+- macOS port (`src/mac/`): event taps, HUD panel, status item, login item, signed app bundle from `scripts/install.py`. (The review took it as never run, which was wrong, see revision-where-to-look-1.md.)
 - Config: `enable` list, `[tray]`, `[hud.ime_labels]` and `[hud.ime_colors]`, labels and colours derived for unknown input methods.
 - Hidden Mingkuai support on both platforms (`src/protocol/mingkuai.rs`, `src/win/mingkuai.rs`, `src/mac/mingkuai.rs`).
 - Tooling: debug log, `imetap` (the command line, formerly `imetapctl`), `scripts/build.py`, `scripts/install.py`, logo and icon assets, Claude skills submodule.
@@ -54,7 +54,7 @@ No earlier review exists. Checked against `CLAUDE.md` and the usual list:
 
 ## Where to look
 
-### Where to Look - 1: What to do with the untested macOS port
+### Where to Look - 1: What to do with the untested macOS port (settled, see revision-where-to-look-1.md: the port has run, and `CLAUDE.md` was wrong)
 
 What: `CLAUDE.md` says macOS "compiles but has never been run", yet about a third of the recent commits (Mingkuai, tray, bundle, icons, hotkey changes) are macOS only, all written without running.
 Why now: each further macOS commit builds on code nobody has seen work, so one wrong base assumption (for example how the event tap sees Ctrl) can invalidate many of them.
