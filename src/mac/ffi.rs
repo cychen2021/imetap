@@ -398,15 +398,23 @@ impl EventTap {
 
 // ---- run loop and main queue -------------------------------------------------------------------
 
-/// A one-shot timer on the main run loop, made by `schedule`.
-#[derive(Clone, Copy)]
+/// A one-shot timer on the main run loop, made by `schedule`. It holds a reference to the timer,
+/// released when it is dropped, so drop it once the timer has fired or been cancelled.
 pub struct Timer(CFRunLoopTimerRef);
 
 impl Timer {
     /// Stops the timer. Harmless if it has fired already.
     pub fn cancel(self) {
-        // SAFETY: `schedule` never releases its timers, so `self.0` is still alive.
+        // SAFETY: `self` holds a reference, so the timer is still alive.
         unsafe { CFRunLoopTimerInvalidate(self.0) };
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        // SAFETY: releases the reference that `add_timer` returned. The run loop keeps its own
+        // until the timer has fired or been invalidated.
+        unsafe { CFRelease(self.0) };
     }
 }
 
