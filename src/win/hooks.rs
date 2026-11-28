@@ -60,8 +60,10 @@ impl Hooks {
         // SAFETY: the hook procedures below are `extern "system"` functions that stay valid.
         unsafe {
             let (mut keyboard, mut mouse) = (None, None);
-            // The reminder needs to see input too.
-            if config.tap.enabled || config.reminder.enabled {
+            // The reminder sees input through them, and while the focus is not in a text field, a key
+            // press or click asks for a new text field check.
+            let wait_for_text = config.hud.wait_for_text_field && config.hud.on_window_switch;
+            if config.tap.enabled || config.reminder.enabled || wait_for_text {
                 keyboard =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance), 0).ok();
                 mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(instance), 0).ok();
