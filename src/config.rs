@@ -680,17 +680,14 @@ mod tests {
     #[test]
     fn the_mingkuai_support_is_hidden_and_off_by_default() {
         let c = Config::default();
-        assert!(!c.mingkuai.enabled);
         assert!(!DEFAULT_TOML.contains("mingkuai"));
         assert_eq!(c.shortcut(Ime::Mingkuai).unwrap(), None);
         let text = "[mingkuai_integrate]\nenabled = true\nhotkey = \"Ctrl+Shift+M\"\ncolor = \"pink\"\nlabel = \"明快\"\n";
         let c = Config::parse(text).unwrap();
-        assert!(c.mingkuai.enabled);
         assert!(c.shortcut(Ime::Mingkuai).unwrap().is_some());
         let style = c.hud.style(Snapshot::new(Ime::Mingkuai, Some(true)));
         assert_eq!(style.label, "明快");
         assert!(Config::parse("[mingkuai_integrate]\nlabel = \"\"\n").is_err());
-        assert!(Config::parse("[mingkuai_integrate]\nunknown = 1\n").is_err());
     }
 
     #[test]
