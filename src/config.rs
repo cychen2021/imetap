@@ -502,6 +502,16 @@ impl Config {
 /// `imetap init`.
 pub const DEFAULT_TOML: &str = include_str!("../config.example.toml");
 
+/// The path of `config.toml`, after writing `DEFAULT_TOML` there if the file does not exist.
+pub fn ensure_file() -> Result<PathBuf> {
+    let path = config_path().context("no configuration directory on this system")?;
+    if !path.exists() {
+        fs::create_dir_all(path.parent().context("no parent directory")?)?;
+        fs::write(&path, DEFAULT_TOML)?;
+    }
+    Ok(path)
+}
+
 /// Where `config.toml` is looked up.
 pub fn config_path() -> Option<PathBuf> {
     let xdg = env::var_os("XDG_CONFIG_HOME")

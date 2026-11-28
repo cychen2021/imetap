@@ -1,8 +1,6 @@
 //! The command line `imetap`, and the entry point of the resident process `imetapd`.
 
 use std::env;
-use std::fs;
-use std::path::Path;
 use std::process::Command as Process;
 use std::thread::sleep;
 use std::time::Duration;
@@ -252,7 +250,7 @@ pub fn main() -> Result<()> {
             if path.exists() {
                 bail!("{} already exists", path.display());
             }
-            write_default_config(&path)?;
+            config::ensure_file()?;
             println!("wrote {}", path.display());
             Ok(())
         }
@@ -275,19 +273,10 @@ fn debug_state() -> String {
     }
 }
 
-fn write_default_config(path: &Path) -> Result<()> {
-    fs::create_dir_all(path.parent().context("no parent directory")?)?;
-    fs::write(path, config::DEFAULT_TOML)?;
-    Ok(())
-}
-
 /// Opens the config file (written first if missing) in `$EDITOR`, or with `--gui` in the default
 /// editor of the system.
 fn edit_config(gui: bool) -> Result<()> {
-    let path = config::config_path().context("no configuration directory on this system")?;
-    if !path.exists() {
-        write_default_config(&path)?;
-    }
+    let path = config::ensure_file()?;
     if gui {
         return platform::open(&path);
     }
@@ -333,18 +322,14 @@ fn reload() -> Result<()> {
 #[cfg(windows)]
 mod platform {
     use std::os::windows::process::CommandExt;
-    use std::path::Path;
     use std::process::Command;
 
     use anyhow::{Context, Result};
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, PCWSTR, w};
 
     use crate::daemon_path::daemon_exe;
     use crate::state::Ime;
     use crate::win::{Engine, autostart, ime, init_com};
-    pub use crate::win::{is_running, run, running_debug_log, stop};
+    pub use crate::win::{is_running, open, run, running_debug_log, stop};
 
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -379,21 +364,6 @@ mod platform {
         } else if !enabled {
             autostart::set(false, false)?;
         }
-        Ok(())
-    }
-
-    pub fn open(path: &Path) -> Result<()> {
-        // SAFETY: shell-opens a path. The HSTRING outlives the call.
-        unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                &HSTRING::from(path.as_os_str()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
         Ok(())
     }
 }

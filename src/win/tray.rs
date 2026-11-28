@@ -1,8 +1,6 @@
 //! The tray icon, which shows the mode, and its menu.
 
-use std::fs;
-
-use anyhow::{Context, Result};
+use anyhow::Result;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
@@ -11,19 +9,19 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW, ShellExecuteW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreateIconIndirect, CreatePopupMenu, DestroyIcon,
     DestroyMenu, GetCursorPos, HICON, ICONINFO, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, PostMessageW, PostQuitMessage, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    MF_STRING, PostMessageW, PostQuitMessage, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_NULL,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
 use super::app::WM_TRAY;
-use super::autostart;
 use super::hud::draw_text;
+use super::{autostart, open};
 use crate::config;
 use crate::debug;
 use crate::state::Snapshot;
@@ -209,25 +207,9 @@ pub fn show_menu(hwnd: HWND) {
     }
 }
 
-/// Opens `config.toml` in the default editor, creating a commented template first if needed.
+/// Opens `config.toml` in the default editor, writing the commented defaults first if needed.
 fn open_config() -> Result<()> {
-    let path = config::config_path().context("no configuration directory")?;
-    if !path.exists() {
-        fs::create_dir_all(path.parent().context("no parent directory")?)?;
-        fs::write(&path, config::DEFAULT_TOML)?;
-    }
-    // SAFETY: shell-opens a file path. The HSTRING outlives the call.
-    unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(path.as_os_str()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
-    Ok(())
+    open(&config::ensure_file()?)
 }
 
 #[cfg(test)]

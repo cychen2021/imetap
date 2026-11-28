@@ -1,8 +1,6 @@
 //! The status item in the menu bar, which shows the mode, and its menu.
 
-use std::fs;
-
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use block2::RcBlock;
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -36,17 +34,9 @@ fn open_config(_: MainThreadMarker) {
     }
 }
 
-/// Opens `config.toml` with the default application, creating a commented template first if needed.
+/// Opens `config.toml` with the default application, writing the commented defaults first if needed.
 fn open_config_file() -> Result<()> {
-    let path = config::config_path().ok_or_else(|| anyhow!("no configuration directory"))?;
-    if !path.exists() {
-        fs::create_dir_all(
-            path.parent()
-                .ok_or_else(|| anyhow!("no parent directory"))?,
-        )?;
-        fs::write(&path, config::DEFAULT_TOML)?;
-    }
-    open(&path)
+    open(&config::ensure_file()?)
 }
 
 /// Shows "E" in the menu bar icon while `english`, and "中" otherwise.

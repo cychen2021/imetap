@@ -196,9 +196,12 @@ pub fn start() -> Result<()> {
 
 /// Opens a file with the default application.
 pub fn open(path: &Path) -> Result<()> {
-    Command::new("open")
+    let status = Command::new("open")
         .arg(path)
         .status()
         .context("cannot run `open`")?;
+    if !status.success() {
+        bail!("`open` cannot open {}", path.display());
+    }
     Ok(())
 }
