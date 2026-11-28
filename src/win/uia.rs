@@ -215,6 +215,7 @@ mod tests {
         assert!(is_shell_class("Windows.UI.Core.CoreWindow"));
         assert!(!is_shell_class("Chrome_WidgetWin_1"));
         assert!(!is_shell_class("Notepad"));
+        assert!(is_shell_class("CabinetWClass"));
     }
 
     #[test]
@@ -226,70 +227,77 @@ mod tests {
     }
 
     #[test]
-    fn writable_edits_are_text_fields() {
-        // Edge's address bar, a ProseMirror editor in an Electron app.
-        assert!(is_text_field(focus(50004, true, Some(false), false)));
-        // A WinUI RichEditBox may expose no value pattern at all.
-        assert!(is_text_field(focus(50004, true, None, false)));
+    fn text_fields_are_told_apart() {
+        for (info, text, what) in [
+            (
+                focus(50004, true, Some(false), false),
+                true,
+                "Edge's address bar, a ProseMirror editor in an Electron app",
+            ),
+            (
+                focus(50004, true, None, false),
+                true,
+                "a WinUI RichEditBox, which may expose no value pattern",
+            ),
+            (
+                focus(50030, true, Some(true), false),
+                false,
+                "the focused read-only Document of a browser tab",
+            ),
+            (
+                focus(50004, true, Some(true), false),
+                false,
+                "Edge's read-only Textfield",
+            ),
+            (focus(50030, true, None, false), true, "Word's document"),
+            (
+                focus(50020, true, None, false),
+                true,
+                "Windows Terminal's terminal control",
+            ),
+            (
+                focus(50007, false, Some(false), false),
+                false,
+                "an Explorer list item",
+            ),
+            (
+                focus(50024, false, Some(false), false),
+                false,
+                "an Explorer tree item",
+            ),
+            (
+                focus(50003, false, Some(false), false),
+                true,
+                "a writable combo box",
+            ),
+            (focus(50000, false, None, false), false, "a button"),
+            (focus(50007, false, None, false), false, "a list item"),
+            (focus(50033, false, None, false), false, "a pane"),
+            (
+                focus(50032, false, None, true),
+                true,
+                "WezTerm, a bare custom-drawn window",
+            ),
+            (
+                focus(50033, false, None, true),
+                true,
+                "a bare pane with a window",
+            ),
+        ] {
+            assert_eq!(is_text_field(info), text, "{what}");
+        }
     }
 
     #[test]
-    fn a_read_only_page_is_not_a_text_field() {
-        // The focused `Document` of a browser tab, and Edge's read-only `Textfield`.
-        assert!(!is_text_field(focus(50030, true, Some(true), false)));
-        assert!(!is_text_field(focus(50004, true, Some(true), false)));
-    }
-
-    #[test]
-    fn editors_with_the_text_pattern_are_text_fields() {
-        // Word's document, Windows Terminal's terminal control.
-        assert!(is_text_field(focus(50030, true, None, false)));
-        assert!(is_text_field(focus(50020, true, None, false)));
-    }
-
-    #[test]
-    fn explorer_items_are_not_text_fields() {
-        assert!(!is_text_field(focus(50007, false, Some(false), false)));
-        assert!(!is_text_field(focus(50024, false, Some(false), false)));
-        assert!(is_shell_class("CabinetWClass"));
-    }
-
-    #[test]
-    fn a_writable_combo_box_is_a_text_field() {
-        assert!(is_text_field(focus(50003, false, Some(false), false)));
-    }
-
-    #[test]
-    fn buttons_and_lists_are_not_text_fields() {
-        assert!(!is_text_field(focus(50000, false, None, false)));
-        assert!(!is_text_field(focus(50007, false, None, false)));
-        assert!(!is_text_field(focus(50033, false, None, false)));
-    }
-
-    #[test]
-    fn a_bare_custom_drawn_window_counts_as_a_text_field() {
-        // WezTerm and the like expose nothing but their window.
-        assert!(is_text_field(focus(50032, false, None, true)));
-        assert!(is_text_field(focus(50033, false, None, true)));
-    }
-
-    #[test]
-    fn parses_english_windows_names() {
+    fn the_mode_is_read_from_the_indicator_name() {
         assert_eq!(
             parse_mode("Tray Input Indicator Chinese Mode\r\n\r\nRight-click for more options"),
             Some(true)
         );
         assert_eq!(parse_mode("Tray Input Indicator English Mode"), Some(false));
-    }
-
-    #[test]
-    fn parses_chinese_windows_names() {
         assert_eq!(parse_mode("托盘输入指示器 中文模式"), Some(true));
         assert_eq!(parse_mode("托盘输入指示器 英语模式"), Some(false));
-    }
-
-    #[test]
-    fn the_language_button_is_not_a_mode() {
+        // The language button and other buttons name no mode.
         assert_eq!(
             parse_mode(
                 "Tray Input Indicator Chinese (Simplified, Mainland China)\r\nMicrosoft Pinyin"

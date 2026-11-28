@@ -118,6 +118,7 @@ mod tests {
             parse_length(set[..4].try_into().unwrap()).unwrap(),
             set.len() - 4
         );
+        assert!(parse_length((MAX_REPLY_LEN as u32 + 1).to_le_bytes()).is_err());
     }
 
     #[test]
@@ -126,10 +127,5 @@ mod tests {
         assert!(!parse_mode_reply(br#"{"mode":{"chinese":false}}"#).unwrap());
         assert!(parse_mode_reply(br#"{"error":{"message":"no"}}"#).is_err());
         assert!(parse_mode_reply(br#""done""#).is_err());
-    }
-
-    #[test]
-    fn too_large_replies_are_rejected() {
-        assert!(parse_length((MAX_REPLY_LEN as u32 + 1).to_le_bytes()).is_err());
     }
 }

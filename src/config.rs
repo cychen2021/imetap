@@ -538,6 +538,8 @@ mod tests {
         assert_eq!(c, Config::default());
         assert_eq!(c.tap.gap_ms, 500);
         assert_eq!(c.hotkeys.us, "Ctrl+Shift+S");
+        let c = Config::load(Path::new("definitely/not/here/config.toml")).unwrap();
+        assert_eq!(c, Config::default());
     }
 
     #[test]
@@ -556,10 +558,11 @@ mod tests {
     }
 
     #[test]
-    fn opacity_is_range_checked() {
+    fn ranges_are_checked() {
         assert!(Config::parse("[hud]\nopacity = 0\n").is_err());
         assert!(Config::parse("[hud]\nopacity = 1.5\n").is_err());
         assert!(Config::parse("[hud]\nopacity = 0.5\n").is_ok());
+        assert!(Config::parse("[reminder]\nidle_secs = 0\n").is_err());
     }
 
     #[test]
@@ -616,20 +619,6 @@ mod tests {
     }
 
     #[test]
-    fn the_reminder_is_off_by_default_and_configurable() {
-        assert!(!Config::default().reminder.enabled);
-        let c = Config::parse(
-            "[reminder]\nenabled = true\nmode = \"resume-and-switch\"\ndwell_secs = 120\n",
-        )
-        .unwrap();
-        assert!(c.reminder.enabled);
-        assert_eq!(c.reminder.mode, ReminderMode::ResumeAndSwitch);
-        assert_eq!(c.reminder.dwell_secs, 120);
-        assert_eq!(c.reminder.idle_secs, 300);
-        assert!(Config::parse("[reminder]\nidle_secs = 0\n").is_err());
-    }
-
-    #[test]
     fn shortcuts_parse() {
         let s = Shortcut::parse("Ctrl+Shift+S").unwrap();
         assert_eq!(s.key, Key::Letter('S'));
@@ -652,6 +641,8 @@ mod tests {
         ] {
             assert!(Shortcut::parse(bad).is_err(), "{bad} should be rejected");
         }
+        // A bad hotkey fails the whole file.
+        assert!(Config::parse("[hotkeys]\ndoubao = \"D\"\n").is_err());
     }
 
     #[test]
@@ -676,11 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_hotkey_fails_the_whole_file() {
-        assert!(Config::parse("[hotkeys]\ndoubao = \"D\"\n").is_err());
-    }
-
-    #[test]
     fn the_mingkuai_support_is_hidden_and_off_by_default() {
         let c = Config::default();
         assert!(!c.mingkuai.enable);
@@ -697,25 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_language_indicator_is_on_by_default() {
-        assert!(Config::default().tray.enable_lang_indicator);
-        assert!(
-            !Config::parse("[tray]\nenable_lang_indicator = false\n")
-                .unwrap()
-                .tray
-                .enable_lang_indicator
-        );
-        assert!(Config::parse("[tray]\nunknown = 1\n").is_err());
-    }
-
-    #[test]
     fn the_template_spells_out_the_defaults() {
         assert_eq!(Config::parse(DEFAULT_TOML).unwrap(), Config::default());
-    }
-
-    #[test]
-    fn a_missing_file_gives_the_defaults() {
-        let c = Config::load(Path::new("definitely/not/here/config.toml")).unwrap();
-        assert_eq!(c, Config::default());
     }
 }

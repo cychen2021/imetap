@@ -318,16 +318,10 @@ mod tests {
         assert_eq!((s.glyph(), s.caption().as_str()), ("中", "微软拼音 · 中文"));
         let s = Snapshot::new(Ime::Doubao, Some(false));
         assert_eq!((s.glyph(), s.caption().as_str()), ("EN", "豆包 · English"));
-    }
-
-    #[test]
-    fn the_us_layout_has_no_mode() {
+        // The US layout has no mode.
         let s = Snapshot::new(Ime::Us, None);
         assert_eq!((s.glyph(), s.caption().as_str()), ("EN", "US keyboard"));
-    }
-
-    #[test]
-    fn an_unknown_mode_falls_back_to_the_name() {
+        // Without a mode, the caption falls back to the name.
         let s = Snapshot::new(Ime::Shuangpin, None);
         assert_eq!((s.glyph(), s.caption().as_str()), ("中", "双拼"));
     }

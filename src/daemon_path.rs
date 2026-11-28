@@ -39,14 +39,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_executable_without_a_bundle_stays() {
+    fn an_executable_outside_the_bundle_path_stays() {
         let exe = Path::new("/usr/bin/imetapd");
         assert_eq!(bundled_exe(exe, Some(Path::new("/nonexistent-home"))), exe);
         assert_eq!(bundled_exe(exe, None), exe);
-    }
-
-    #[test]
-    fn an_executable_inside_the_bundle_stays() {
+        // One inside the bundle stays too.
         let exe = Path::new("/Users/a/Applications/imetap.app/Contents/MacOS/imetapd");
         assert_eq!(bundled_exe(exe, Some(Path::new("/Users/a"))), exe);
     }

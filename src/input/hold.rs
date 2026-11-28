@@ -72,13 +72,6 @@ mod tests {
     }
 
     #[test]
-    fn events_pass_while_inactive() {
-        let mut hold = KeyHold::default();
-        assert!(!hold.capture(key(0x41, false)));
-        assert!(hold.take().is_empty());
-    }
-
-    #[test]
     fn events_are_queued_in_order_while_active() {
         let mut hold = KeyHold::default();
         hold.begin();

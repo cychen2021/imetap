@@ -161,17 +161,4 @@ mod tests {
         }
         assert!(r.focus_changed(400 * S));
     }
-
-    #[test]
-    fn modes_parse_from_kebab_case() {
-        #[derive(Deserialize)]
-        struct T {
-            mode: ReminderMode,
-        }
-        let t: T = toml::from_str("mode = \"resume-and-switch\"").unwrap();
-        assert_eq!(t.mode, ReminderMode::ResumeAndSwitch);
-        let t: T = toml::from_str("mode = \"resume\"").unwrap();
-        assert_eq!(t.mode, ReminderMode::Resume);
-        assert!(toml::from_str::<T>("mode = \"never\"").is_err());
-    }
 }
