@@ -125,3 +125,4 @@ tmp/
 !.vscode/*.instructions.md
 .claude/worktrees/
 .worktrees/
+__pycache__/
