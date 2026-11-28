@@ -16,3 +16,5 @@ imetap config edit [--gui]         open the configuration file in $EDITOR (or th
 There are two programs. `imetap` is the command line. `imetapd` is the background process that `imetap daemon start` and the login entry launch (on Windows it has no console window).
 
 `imetap daemon run` runs the background process in the foreground. `imetap daemon run --debug`, `imetapd --debug`, or `IMETAP_DEBUG=1` in its environment, makes it write a debug log to `imetap-debug.log` in the temporary directory (`imetap paths` and `imetap status` show where). `imetap autostart enable --debug` makes the login entry start it that way. The tray menu offers "Run at login", "Open config file" and "Quit".
+
+`imetap daemon reload` checks the configuration file, then stops the background process and starts it again. It does not reload inside the running process. When no background process runs, it only checks the file.

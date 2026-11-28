@@ -6,13 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A small tray tool, written in Rust, for people who type Chinese and English on Windows or macOS: it switches input methods with global hotkeys, toggles Chinese/English with a Ctrl double-tap, and shows a translucent HUD whenever the input method or its mode changes, including when focus moves to a window whose input method or mode differs.
 
-## Motivation
-
-It replaces two personal scripts (AutoHotkey `hotkeys.ahk` on Windows, Hammerspoon `ime.lua` on macOS) and an unmaintained project, IMEInd, which only showed an indicator. On Windows the input method state is per window and the Microsoft Pinyin mode cannot be queried or set through any documented API in TSF-native apps, which shapes the design (see `docs/architecture.md`).
-
 ## Status
 
-Windows is implemented and tested by hand. macOS (`src/mac/`) is a port of `ime.lua` that compiles (`cargo check --target aarch64-apple-darwin`) but has never been run. Treat it as untested. `AGENTS.md` is a symlink to this file.
+Windows is implemented and tested by hand. macOS (`src/mac/`) is a port of the user's Hammerspoon script `ime.lua` that compiles (`cargo check --target aarch64-apple-darwin`) but has never been run. Treat it as untested. `AGENTS.md` is a symlink to this file.
 
 ## Commands
 
@@ -24,17 +20,17 @@ cargo run -- <args>                          # run a subcommand, e.g. `cargo run
 cargo test                                   # all tests
 cargo test <name_substring>                  # tests whose name contains the substring
 cargo clippy --all-targets                   # lint
-cargo clippy --target aarch64-apple-darwin   # lint the macOS code from Windows (compile check only)
+cargo clippy --target aarch64-apple-darwin   # lint the macOS code from another platform (compile check only)
 cargo fmt                                    # format
 ```
 
-Commands of `imetap`: `daemon run [--debug]|start|stop|reload`, `switch im <ime>|lang`, `status [-v]`, `autostart enable [--debug]|disable|status`, `paths`, `init`, `config edit [--gui]`. There is no `help` command, only `--help`. `daemon reload` checks the config file and then stops and starts the daemon again (it does not reload inside the running process). The daemon `imetapd` takes only `--debug`.
+The commands of `imetap` are in [`docs/usage.md`](docs/usage.md). The daemon `imetapd` takes only `--debug`.
 
 Detailed user documentation is in `docs/` (`index.md` links the pages). README.md keeps the overview and links there. Update the matching page when a command, a config key or the install steps change.
 
 ## Architecture
 
-`cli.rs` is the clap CLI of `imetap` (`src/main.rs`) and the entry of the resident process `imetapd` (`src/bin/imetapd.rs`). It delegates to `imetap::win` (`src/win/`) or `imetap::mac` (`src/mac/`). The platform-independent modules (`input`, `hud`, `debug`, `state`, `protocol`, `config`, `daemon_path`) are unit-tested without touching the OS. [`docs/architecture.md`](docs/architecture.md) describes each module and how Windows and macOS differ. Read the part for the module you change.
+`cli.rs` is the clap CLI of `imetap` (`src/main.rs`) and the entry of the resident process `imetapd` (`src/bin/imetapd.rs`). It delegates to `imetap::win` (`src/win/`) or `imetap::mac` (`src/mac/`). The platform-independent modules (`input`, `hud`, `debug`, `state`, `protocol`, `config`, `daemon_path`) are unit-tested without touching the OS. [`docs/architecture.md`](docs/architecture.md) has the source tree with a line on each file, and notes on how Windows and macOS work. Read it before you change a module.
 
 Rules that the code depends on:
 
@@ -43,9 +39,11 @@ Rules that the code depends on:
 - Colours in `config.toml` are names, never RGB.
 - Slow work (UI Automation, pipes, `SendInput`) never runs on the Windows message thread, and the hook procedures stay trivial.
 
-Hidden Mingkuai support (not in `docs/`, the README, `config.example.toml` or help text):
+Hidden Mingkuai support:
 
-- `protocol/mingkuai.rs`: the hidden Mingkuai support (Mingkuai is the user's own input method, with the server `mingkuaid`). It is off unless `config.toml` has `[mingkuai-integrate]` with `enable = true`, and it also takes `hotkey`, `color` and `label` there. Keep it out of the README, `config.example.toml` and help text. `cli::main` reads the flag for every command. When it is off, Mingkuai is `Ime::Other`. The module builds and parses the messages of the `mingkuaid` protocol (a 4-byte little-endian length, then JSON: `"get_mode"`, `{"set_mode":{"chinese":...}}`, reply `{"mode":{"chinese":...}}`). The mode is one mode for all applications. `win/mingkuai.rs` does the pipe I/O on `\\.\pipe\mingkuai-<user name>`, and `win/ime.rs` identifies Mingkuai by its fixed CLSID. On macOS, `mac/mingkuai.rs` does the socket I/O on `~/Library/Application Support/Mingkuai/mingkuaid.sock` (`mingkuai::socket_path`), and `mac/ime.rs` identifies Mingkuai by its input mode `org.mingkuai.inputmethod.Mingkuai.Pinyin`. The Ctrl double-tap in Mingkuai sets its mode and stays in the same input source. `mac/app.rs` keeps a `"WatchMode"` connection on its own thread and wakes the main thread with `dispatch_async_f` on each change. Mode changes made inside Mingkuai (for example with Shift) cause no system event, so `win/app.rs` keeps a `"WatchMode"` connection open on its own thread (it tries again every 5 seconds while the server is down). Each change becomes `Job::MingkuaiMode`, which shows the HUD when Mingkuai is the active input method.
+- Mingkuai is the user's own input method, with the server `mingkuaid`. Keep it out of `docs/`, the README, `config.example.toml` and help text.
+- It is off unless `config.toml` has `[mingkuai-integrate]` with `enable = true` (which also takes `hotkey`, `color` and `label`). When it is off, Mingkuai is `Ime::Other`.
+- The protocol is described in the doc comment of `src/protocol/mingkuai.rs`. The I/O is in `win/mingkuai.rs` (named pipe) and `mac/mingkuai.rs` (Unix socket), and both `app.rs` files keep a thread that watches its mode, since a change inside Mingkuai causes no system event.
 
 ## Conventions (from vischat)
 
