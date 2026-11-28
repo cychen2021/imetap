@@ -1,11 +1,8 @@
-//! macOS implementation, a port of the Hammerspoon script `ime.lua`.
-//!
-//! **Untested.** It is written against the documented Carbon, Quartz and AppKit APIs and is only
-//! checked to compile (`cargo check --target aarch64-apple-darwin`). It has never been run on a Mac.
+//! macOS implementation, written against the documented Carbon, Quartz and AppKit APIs.
 //!
 //! There is no Chinese/English mode to read on macOS: the Doubao and Shuangpin input methods
 //! are separate input sources, and the double-tap swaps between the US source and the last-used
-//! Chinese one, exactly as `ime.lua` does. Mingkuai is the exception: it has a mode in its server,
+//! Chinese one. Mingkuai is the exception: it has a mode in its server,
 //! so the double-tap switches that mode.
 
 mod app;

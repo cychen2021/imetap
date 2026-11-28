@@ -48,7 +48,7 @@ pub struct TapDetector {
 }
 
 impl TapDetector {
-    /// The defaults used by the original AutoHotkey and Hammerspoon scripts, widened a little.
+    /// The default times, in milliseconds (`tap.gap_ms`, `tap.hold_ms` and `tap.triple_ms`).
     pub const DEFAULT_GAP_MS: u64 = 500;
     pub const DEFAULT_HOLD_MS: u64 = 300;
     pub const DEFAULT_TRIPLE_MS: u64 = 300;

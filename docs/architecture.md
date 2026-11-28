@@ -2,7 +2,7 @@
 
 Two binaries call `cli.rs`: `imetap`, the command line, and `imetapd`, the resident process. `cli.rs` hands the platform work to `win/` or `mac/`. Everything else is platform-independent and unit-tested without touching the OS.
 
-imetap replaces two personal scripts (AutoHotkey `hotkeys.ahk` on Windows, Hammerspoon `ime.lua` on macOS) and IMEInd, an unmaintained project that only showed an indicator. Two facts of Windows shape the design: the input method state is per window, and no documented API can read or set the Microsoft Pinyin mode in TSF-native apps (see the notes below).
+Two facts of Windows shape the design: the input method state is per window, and no documented API can read or set the Microsoft Pinyin mode in TSF-native apps (see the notes below).
 
 ```mermaid
 treeView-beta

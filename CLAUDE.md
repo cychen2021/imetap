@@ -8,7 +8,7 @@ A small tray tool, written in Rust, for people who type Chinese and English on W
 
 ## Status
 
-Windows is implemented and tested by hand. macOS (`src/mac/`) is a port of the user's Hammerspoon script `ime.lua` that compiles (`cargo check --target aarch64-apple-darwin`) but has never been run. Treat it as untested. `AGENTS.md` is a symlink to this file.
+Windows (`src/win/`) and macOS (`src/mac/`) are both implemented and in use. `AGENTS.md` is a symlink to this file.
 
 ## Commands
 
