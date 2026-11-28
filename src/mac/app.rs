@@ -22,7 +22,7 @@ use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
-use crate::state::{Ime, Snapshot};
+use crate::state::{HudRule, Ime, Reading, Snapshot};
 
 /// How long input-source and focus notifications may settle before the state is read.
 const DEBOUNCE_SECS: f64 = 0.25;
@@ -33,7 +33,8 @@ struct State {
     engine: Engine,
     hud: Hud,
     status_item: Retained<NSStatusItem>,
-    last: Option<Snapshot>,
+    /// When the HUD shows, with the last state read.
+    rule: HudRule,
     probe_timer: Option<Timer>,
 }
 
@@ -63,6 +64,7 @@ pub fn run(config: Config) -> Result<()> {
 
     let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
     let hud = Hud::new(mtm);
+    let rule = HudRule::new(config.hud.on_window_switch);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             mtm,
@@ -70,7 +72,7 @@ pub fn run(config: Config) -> Result<()> {
             engine: Engine::new(),
             hud,
             status_item,
-            last: None,
+            rule,
             probe_timer: None,
         })
     });
@@ -80,7 +82,7 @@ pub fn run(config: Config) -> Result<()> {
     if mingkuai_wire::enabled() {
         spawn_mingkuai_watcher();
     }
-    probe(false, false);
+    probe(Reading::Changed { text_field: None });
     app.run();
     Ok(())
 }
@@ -127,19 +129,23 @@ fn act(action: Action) {
                 result.as_ref().err().map(|e| format!("{e:#}"))
             )
         });
-        set_last(state, snapshot);
-        show_hud(state, snapshot);
+        if read_state(state, snapshot, Reading::Asked) {
+            show_hud(state, snapshot);
+        }
     });
 }
 
-/// Records the last state seen, and shows "E" in the menu bar icon while it is English (unless the
-/// language indicator is off).
-fn set_last(state: &mut State, snapshot: Snapshot) {
+/// Hands a reading of the state to the HUD rule, and shows "E" in the menu bar icon while the state
+/// is English (unless the language indicator is off). Returns whether the HUD shows.
+fn read_state(state: &mut State, snapshot: Snapshot, reading: Reading) -> bool {
+    let was_english = state.rule.last().map(is_english);
+    let decision = state.rule.read(snapshot, reading);
     let english = is_english(snapshot);
-    if state.config.tray.lang_indicator && state.last.map(is_english) != Some(english) {
+    if state.config.tray.lang_indicator && was_english != Some(english) {
         tray::show_lang(&state.status_item, state.mtm, english);
     }
-    state.last = Some(snapshot);
+    debug::log(|| format!("read {reading:?} snapshot={snapshot:?} -> {decision:?}"));
+    decision.show
 }
 
 /// True for the US layout and for the English mode of a Chinese input method.
@@ -147,23 +153,15 @@ fn is_english(snapshot: Snapshot) -> bool {
     snapshot.ime == Ime::Us || snapshot.chinese == Some(false)
 }
 
-/// Reads the state. Shows the HUD only if it differs from the last one seen, or if `force`.
-fn probe(show_if_changed: bool, force: bool) {
+/// Reads the state, and shows the HUD as `reading` and the HUD rule decide.
+fn probe(reading: Reading) {
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else {
             return;
         };
         let Some(state) = s.as_mut() else { return };
         let snapshot = state.engine.snapshot();
-        let changed = state.last != Some(snapshot);
-        let first = state.last.is_none();
-        set_last(state, snapshot);
-        let show =
-            force || (changed && show_if_changed && !first && state.config.hud.on_window_switch);
-        debug::log(|| {
-            format!("probe force={force} changed={changed} snapshot={snapshot:?} -> show={show}")
-        });
-        if show {
+        if read_state(state, snapshot, reading) {
             show_hud(state, snapshot);
         }
     });
@@ -194,23 +192,15 @@ fn spawn_mingkuai_watcher() {
 /// Runs on the main thread after the mode of Mingkuai changed. Shows the HUD if Mingkuai is the
 /// active input method.
 fn mingkuai_mode_changed() {
-    STATE.with(|s| {
-        let Ok(mut s) = s.try_borrow_mut() else {
-            return;
-        };
-        let Some(state) = s.as_mut() else { return };
-        let snapshot = state.engine.snapshot();
-        let show = snapshot.ime == Ime::Mingkuai && state.last != Some(snapshot);
-        debug::log(|| format!("mingkuai mode changed snapshot={snapshot:?} -> show={show}"));
-        set_last(state, snapshot);
-        if show {
-            show_hud(state, snapshot);
-        }
-    });
+    probe(Reading::MingkuaiMode);
 }
 
 fn probe_timer_fired() {
-    probe(true, REMIND_PENDING.replace(false));
+    probe(if REMIND_PENDING.replace(false) {
+        Reading::Asked
+    } else {
+        Reading::Changed { text_field: None }
+    });
 }
 
 /// Shows the HUD once the state has settled, whatever it is.

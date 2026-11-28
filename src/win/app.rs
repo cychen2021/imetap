@@ -39,7 +39,7 @@ use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::hold::HeldKey;
 use crate::input::tap::{Tap, TapDetector};
 use crate::protocol::mingkuai as mingkuai_wire;
-use crate::state::{Ime, Snapshot, text_field_change};
+use crate::state::{HudRule, Ime, Reading, Snapshot};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 /// The worker finished a job and queued an outcome.
@@ -97,8 +97,10 @@ enum Job {
 
 struct Outcome {
     snapshot: Snapshot,
-    /// Show the HUD even if the state did not change.
+    /// The user asked to see the state (a hotkey, a tap, the reminder).
     force: bool,
+    /// Mingkuai reported a new mode.
+    mingkuai_mode: bool,
     /// Whether focus is in a text field. `true` when it was not asked for or cannot be told.
     text_focus: bool,
     error: Option<String>,
@@ -109,9 +111,8 @@ struct App {
     hud: Hud,
     jobs: Sender<Job>,
     outcomes: Arc<Mutex<VecDeque<Outcome>>>,
-    last: Option<Snapshot>,
-    /// The state when focus was last in a text field. Only that counts as a change worth a HUD.
-    last_text: Option<Snapshot>,
+    /// When the HUD shows, with the last state read.
+    rule: HudRule,
     tray_icon: Option<HICON>,
 }
 
@@ -136,6 +137,7 @@ pub fn run(config: Config) -> Result<()> {
     };
 
     let hud = Hud::new()?;
+    let rule = HudRule::new(config.hud.on_window_switch);
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let hwnd = create_window(instance)?;
     MAIN.with(|m| m.set(hwnd.0 as isize));
@@ -164,8 +166,7 @@ pub fn run(config: Config) -> Result<()> {
             hud,
             jobs,
             outcomes,
-            last: None,
-            last_text: None,
+            rule,
             tray_icon: None,
         })
     });
@@ -297,13 +298,12 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                 thread::sleep(SETTLE);
             }
             let snapshot = engine.snapshot();
-            let force = force || (mingkuai_mode && snapshot.ime == Ime::Mingkuai);
             let (text_focus, focus) = if check {
                 engine.focus_in_text_field()
             } else {
                 (true, None)
             };
-            if force {
+            if force || mingkuai_mode {
                 debug::log(|| {
                     format!(
                         "job {label} window={} error={error:?} snapshot={snapshot:?}",
@@ -322,6 +322,7 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
             let outcome = Outcome {
                 snapshot,
                 force,
+                mingkuai_mode,
                 text_focus,
                 error,
             };
@@ -453,29 +454,25 @@ fn on_outcomes(hwnd: HWND) {
         let changed = APP.with(|a| {
             let mut a = a.borrow_mut();
             let Some(app) = a.as_mut() else { return false };
-            let changed = app.last != Some(snapshot);
-            let first = app.last.is_none();
-            app.last = Some(snapshot);
             let hud = &app.config.hud;
             let wait = hud.wait_for_text_field && hud.on_window_switch;
-            let wanted = if outcome.force {
-                app.last_text = Some(snapshot);
+            let reading = if outcome.force {
                 WAIT_FOR_TEXT.with(|w| w.set(false));
-                true
+                Reading::Asked
+            } else if outcome.mingkuai_mode {
+                Reading::MingkuaiMode
             } else if wait {
-                // Only a text field counts, and only against the last text field.
+                // While the focus is outside a text field, key presses and clicks ask again.
                 WAIT_FOR_TEXT.with(|w| w.set(!outcome.text_focus));
-                text_field_change(&mut app.last_text, snapshot, outcome.text_focus)
+                Reading::Changed {
+                    text_field: Some(outcome.text_focus),
+                }
             } else {
-                changed && !first && hud.on_window_switch
+                Reading::Changed { text_field: None }
             };
-            debug::log(|| {
-                format!(
-                    "outcome force={} text_focus={} last_text={:?} -> show={wanted}",
-                    outcome.force, outcome.text_focus, app.last_text
-                )
-            });
-            if wanted && app.config.hud.enabled {
+            let decision = app.rule.read(snapshot, reading);
+            debug::log(|| format!("outcome {reading:?} snapshot={snapshot:?} -> {decision:?}"));
+            if decision.show && app.config.hud.enabled {
                 app.hud.show(snapshot, &app.config.hud);
                 REMINDER.with(|r| {
                     if let Some(r) = r.borrow_mut().as_mut() {
@@ -483,7 +480,7 @@ fn on_outcomes(hwnd: HWND) {
                     }
                 });
             }
-            changed
+            decision.changed
         });
         if changed {
             update_tray(hwnd, Some(snapshot), false);
@@ -502,7 +499,7 @@ unsafe extern "system" fn window_proc(
     }
     // At login this tool may start before the taskbar exists. The icon is added again when it appears.
     if message != 0 && message == TASKBAR_CREATED.with(Cell::get) {
-        let last = APP.with(|a| a.borrow().as_ref().and_then(|app| app.last));
+        let last = APP.with(|a| a.borrow().as_ref().and_then(|app| app.rule.last()));
         update_tray(hwnd, last, true);
         return LRESULT(0);
     }

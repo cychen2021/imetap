@@ -290,22 +290,84 @@ impl fmt::Display for Snapshot {
     }
 }
 
-/// Decides whether a window switch (or any unprompted change) deserves a HUD when only text fields
-/// count. `baseline` is the state the last time focus was in a text field. Outside a text field
-/// nothing shows and the baseline stays, so leaving a Chinese text box for a window without one and
-/// coming back is no change. Inside one, the HUD is due when the state differs from the baseline,
-/// which is then updated.
-pub fn text_field_change(
-    baseline: &mut Option<Snapshot>,
-    now: Snapshot,
-    in_text_field: bool,
-) -> bool {
-    if !in_text_field {
-        return false;
+/// What made imetap read the state, for [`HudRule::read`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// The user asked to see it: a hotkey, a double or triple tap, or the reminder.
+    Asked,
+    /// The focus or the input method changed. `text_field` says whether the focus is in a text
+    /// field when the HUD waits for one (`hud.wait_for_text_field`), and is `None` otherwise.
+    Changed { text_field: Option<bool> },
+    /// Mingkuai reported a new mode.
+    MingkuaiMode,
+}
+
+/// What [`HudRule::read`] decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decision {
+    /// The state differs from the last one read, so the tray icon must follow.
+    pub changed: bool,
+    /// The HUD shows.
+    pub show: bool,
+}
+
+/// When the HUD shows, the same on both platforms. It remembers the last state read, and the state
+/// the last time the focus was in a text field.
+#[derive(Debug, Default)]
+pub struct HudRule {
+    /// Show the HUD when the state changes without being asked (`hud.on_window_switch`).
+    on_window_switch: bool,
+    last: Option<Snapshot>,
+    last_text: Option<Snapshot>,
+}
+
+impl HudRule {
+    pub fn new(on_window_switch: bool) -> HudRule {
+        HudRule {
+            on_window_switch,
+            ..HudRule::default()
+        }
     }
-    let due = baseline.is_some_and(|before| before != now);
-    *baseline = Some(now);
-    due
+
+    /// The last state read, if any.
+    pub fn last(&self) -> Option<Snapshot> {
+        self.last
+    }
+
+    /// Takes a new reading of the state and decides whether the HUD shows.
+    ///
+    /// - Asked: it always shows.
+    /// - A change without a text field rule: it shows when the state differs from the last one,
+    ///   except for the very first reading.
+    /// - A change when only text fields count: outside a text field nothing shows and the state
+    ///   there is kept, so leaving a Chinese text box for a window without one and coming back is
+    ///   no change. Inside one, the HUD shows when the state differs from the last text field.
+    /// - A new mode of Mingkuai: it shows when Mingkuai is the active input method and the state
+    ///   changed.
+    pub fn read(&mut self, now: Snapshot, reading: Reading) -> Decision {
+        let changed = self.last != Some(now);
+        let first = self.last.is_none();
+        self.last = Some(now);
+        let show = match reading {
+            Reading::Asked => {
+                self.last_text = Some(now);
+                true
+            }
+            Reading::Changed { text_field: None } => changed && !first && self.on_window_switch,
+            Reading::Changed {
+                text_field: Some(false),
+            } => false,
+            Reading::Changed {
+                text_field: Some(true),
+            } => {
+                let due = self.last_text.is_some_and(|before| before != now);
+                self.last_text = Some(now);
+                due && self.on_window_switch
+            }
+            Reading::MingkuaiMode => changed && now.ime == Ime::Mingkuai,
+        };
+        Decision { changed, show }
+    }
 }
 
 #[cfg(test)]
@@ -334,20 +396,75 @@ mod tests {
     }
 
     #[test]
+    fn the_hud_shows_on_a_change_or_when_asked() {
+        let zh = Snapshot::new(Ime::Doubao, Some(true));
+        let en = Snapshot::new(Ime::Us, None);
+        let changed = Reading::Changed { text_field: None };
+        let mut rule = HudRule::new(true);
+        // The first reading is no change worth showing, but asking always shows.
+        assert_eq!(
+            rule.read(zh, changed),
+            Decision {
+                changed: true,
+                show: false
+            }
+        );
+        assert_eq!(
+            rule.read(zh, changed),
+            Decision {
+                changed: false,
+                show: false
+            }
+        );
+        assert_eq!(
+            rule.read(zh, Reading::Asked),
+            Decision {
+                changed: false,
+                show: true
+            }
+        );
+        assert_eq!(
+            rule.read(en, changed),
+            Decision {
+                changed: true,
+                show: true
+            }
+        );
+        // With `on_window_switch` off, only asking shows.
+        let mut rule = HudRule::new(false);
+        rule.read(zh, changed);
+        assert!(!rule.read(en, changed).show);
+        assert!(rule.read(en, Reading::Asked).show);
+        // A new mode of Mingkuai shows only while Mingkuai is active and the state changed.
+        let mk_zh = Snapshot::new(Ime::Mingkuai, Some(true));
+        let mk_en = Snapshot::new(Ime::Mingkuai, Some(false));
+        assert!(!rule.read(en, Reading::MingkuaiMode).show);
+        assert!(rule.read(mk_zh, Reading::MingkuaiMode).show);
+        assert!(!rule.read(mk_zh, Reading::MingkuaiMode).show);
+        assert!(rule.read(mk_en, Reading::MingkuaiMode).show);
+    }
+
+    #[test]
     fn only_text_fields_count_for_window_switch_huds() {
         let zh = Snapshot::new(Ime::Doubao, Some(true));
         let en = Snapshot::new(Ime::Us, None);
-        let mut baseline = None;
-        // The first reading only sets the baseline.
-        assert!(!text_field_change(&mut baseline, zh, true));
+        let text = |in_text_field| Reading::Changed {
+            text_field: Some(in_text_field),
+        };
+        let mut rule = HudRule::new(true);
+        // The first reading in a text field only sets the baseline.
+        assert!(!rule.read(zh, text(true)).show);
         // A Chinese text box, then a window without a text field, then the Chinese text box again.
-        assert!(!text_field_change(&mut baseline, en, false));
-        assert!(!text_field_change(&mut baseline, zh, true));
+        assert!(!rule.read(en, text(false)).show);
+        assert!(!rule.read(zh, text(true)).show);
         // Another text field with a different state does show.
-        assert!(text_field_change(&mut baseline, en, true));
+        assert!(rule.read(en, text(true)).show);
         // And back.
-        assert!(text_field_change(&mut baseline, zh, true));
-        assert!(!text_field_change(&mut baseline, zh, true));
+        assert!(rule.read(zh, text(true)).show);
+        assert!(!rule.read(zh, text(true)).show);
+        // Asking sets the baseline too, so the same state in the next text field shows nothing.
+        rule.read(en, Reading::Asked);
+        assert!(!rule.read(en, text(true)).show);
     }
 
     #[test]
