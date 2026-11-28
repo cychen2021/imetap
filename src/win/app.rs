@@ -449,7 +449,8 @@ fn on_outcomes(hwnd: HWND) {
             eprintln!("imetap: {error}");
         }
         let snapshot = outcome.snapshot;
-        let show = APP.with(|a| {
+        // Whether the state differs from the last one, so the tray icon must follow.
+        let changed = APP.with(|a| {
             let mut a = a.borrow_mut();
             let Some(app) = a.as_mut() else { return false };
             let changed = app.last != Some(snapshot);
@@ -484,7 +485,7 @@ fn on_outcomes(hwnd: HWND) {
             }
             changed
         });
-        if show {
+        if changed {
             update_tray(hwnd, Some(snapshot), false);
         }
     }
