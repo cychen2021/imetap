@@ -61,13 +61,13 @@ Why now: each further macOS commit builds on code nobody has seen work, so one w
 Options: (a) run C1 now and freeze macOS features until it passes, (b) keep going and test later, (c) drop macOS from the README promise until it runs. Recommended: (a), the cost is one session on a Mac.
 Scope: all of `src/mac/` (about 1650 lines), `scripts/install.py`. Entry points: `src/mac/app.rs`, `src/mac/mod.rs`.
 
-### Where to Look - 2: Two large app files with the same shape
+### Where to Look - 2: Two large app files with the same shape (done, see revision-where-to-look-2.md)
 
 What: `src/win/app.rs` and `src/mac/app.rs` each hold the whole resident process, and repeat the same logic: the show-the-HUD decision (`changed && !first && on_window_switch`), the Mingkuai watch loop with a 5 second retry, the reminder wiring and the debounce.
 Why now: every new feature (reminder, Mingkuai, tray indicator) was written twice, and the two copies already differ in small ways (for example the text field rule only exists on Windows).
 Options: (a) move the platform independent decisions into pure, tested functions (the show decision into `src/state.rs`, the watch loop into `src/mingkuai.rs` taking a callback) and keep the OS calls in place, (b) split each file by job (hooks, tray, messages) without changing logic, (c) leave it. Recommended: (a), it is small and gives tests for logic that is hard to see wrong today.
-Since then: (b) is done (`5f4552c` split both files into `app.rs`, `hooks.rs`, `hotkeys.rs`, `tray.rs` and `hud.rs`). (a) is still open.
-Scope: the two `app.rs` files plus `src/state.rs` and `src/protocol/mingkuai.rs`. Entry points: the show decision at `src/win/app.rs:453` and `src/mac/app.rs:162`, the Mingkuai watch loop at `src/win/app.rs:205` and `src/mac/app.rs:175`.
+Since then: (b) is done (`5f4552c` split both files into `app.rs`, `hooks.rs`, `hotkeys.rs`, `tray.rs` and `hud.rs`), and (a) too (revision-where-to-look-2.md: `state::HudRule` and `protocol::mingkuai::keep_watching`).
+Scope: the two `app.rs` files plus `src/state.rs` and `src/protocol/mingkuai.rs`. Entry points: the show decision at `src/win/app.rs:464` and `src/mac/app.rs:140` (both `HudRule::read`), the Mingkuai watch loop at `src/win/app.rs:205` and `src/mac/app.rs:171` (both `keep_watching`).
 
 ### Where to Look - 3: Hidden Mingkuai support spreads through the code
 
