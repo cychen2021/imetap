@@ -589,7 +589,11 @@ fn follow_focus(
     thread::sleep(SETTLE);
     let after = engine.snapshot();
     state.restored(after);
+    // The focus moved on during the restore, so the window now in front gets a reading and a
+    // restore of its own. Showing the state this one ended in would show a stale state there.
+    let moved = engine.foreground() != window;
     let error = match applied {
+        _ if moved => None,
         Err(e) => Some(format!("cannot restore {target:?} in {}: {e:#}", key.exe)),
         Ok(()) if !target.holds(after) => Some(format!(
             "restored {target:?} in {} but the state is {after:?}",
@@ -599,7 +603,7 @@ fn follow_focus(
     };
     debug::log(|| {
         format!(
-            "restore {target:?} exe={} from={snapshot:?} to={after:?} error={error:?}",
+            "restore {target:?} exe={} from={snapshot:?} to={after:?} moved={moved} error={error:?}",
             key.exe
         )
     });
