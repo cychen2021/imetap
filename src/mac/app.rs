@@ -17,7 +17,8 @@ use super::hud::{FADE_STEP_SECS, Hud};
 use super::{
     Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
 };
-use crate::config::Config;
+use crate::config::{self, Config};
+use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::retype::Letters;
@@ -60,6 +61,7 @@ pub fn run(config: Config) -> Result<()> {
     }
     // Before the lock file says that this process takes `SIGUSR1`, which otherwise ends it.
     ffi::on_signal(ffi::SIGUSR1, telemetry_signal);
+    ffi::on_signal(ffi::SIGHUP, reload_signal);
     claim_pid()?;
     let mtm = MainThreadMarker::new().expect("run must be called on the main thread");
     let app = NSApplication::sharedApplication(mtm);
@@ -290,6 +292,26 @@ fn telemetry_signal() {
     debug::log(|| format!("telemetry {}", if on { "on" } else { "off" }));
     if let Err(e) = record_instance(on) {
         eprintln!("imetap: {e:#}");
+    }
+}
+
+/// `daemon reload` sent `SIGHUP`: checks the configuration file, starts a copy of this process to
+/// take over, and quits. With an invalid file it keeps running, which the command sees.
+fn reload_signal() {
+    if let Some(path) = config::config_path()
+        && let Err(e) = Config::load(&path)
+    {
+        eprintln!("imetap: reload refused: {e:#}");
+        debug::log(|| format!("reload refused: {e:#}"));
+        return;
+    }
+    if let Err(e) = spawn_replacement() {
+        eprintln!("imetap: cannot start the replacement: {e:#}");
+        return;
+    }
+    debug::log(|| "reload: the replacement takes over".to_string());
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).terminate(None);
     }
 }
 

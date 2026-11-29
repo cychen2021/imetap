@@ -1,6 +1,7 @@
 //! The command line `imetap`, and the entry point of the resident process `imetapd`.
 
 use std::env;
+use std::fs;
 use std::process::Command as Process;
 use std::thread::sleep;
 use std::time::Duration;
@@ -8,8 +9,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
+use crate::config::edit;
 use crate::config::{self, Config};
-use crate::daemon_path::daemon_exe;
+use crate::daemon_path::{daemon_exe, replaced_pid};
 use crate::debug;
 use crate::protocol::mingkuai;
 use crate::state::Ime;
@@ -124,6 +126,14 @@ enum ConfigAction {
         #[arg(long)]
         gui: bool,
     },
+    /// Set one setting, for example `imetap config set tap.retype true`. The value is TOML. A word that is not TOML is a string, so `imetap config set hud.colors.chinese green` works. A running imetapd is reloaded.
+    Set {
+        /// The name of the setting, with a dot for a setting in a table.
+        key: String,
+        value: String,
+    },
+    /// Remove a setting from the file, so that it has its default. A running imetapd is reloaded.
+    Unset { key: String },
 }
 
 /// Reads the settings that every command needs: the Mingkuai support and the list of
@@ -138,6 +148,11 @@ fn read_global_settings() {
 
 /// The entry point of the resident process `imetapd`: reads the config and runs until quit.
 pub fn run_daemon(debug: bool) -> Result<()> {
+    // A reload started this process to take the place of the one that holds the single-instance
+    // lock until it quits.
+    if let Some(pid) = replaced_pid() {
+        platform::wait_for_exit(pid, Duration::from_secs(5));
+    }
     read_global_settings();
     if debug {
         debug::enable();
@@ -161,7 +176,7 @@ pub fn main() -> Result<()> {
                     println!("imetapd is already running");
                 } else {
                     check_config()?;
-                    platform::start()?;
+                    platform::start(false)?;
                     println!("imetapd started");
                 }
                 Ok(())
@@ -280,6 +295,8 @@ pub fn main() -> Result<()> {
         }
         Command::Config { action } => match action {
             ConfigAction::Edit { gui } => edit_config(gui),
+            ConfigAction::Set { key, value } => set_config(&key, Some(&value)),
+            ConfigAction::Unset { key } => set_config(&key, None),
         },
     }
 }
@@ -366,6 +383,32 @@ fn edit_config(gui: bool) -> Result<()> {
     Ok(())
 }
 
+/// `config set` (`Some`) and `config unset` (`None`): changes one setting of the file, written
+/// first if missing, then reloads a running imetapd.
+fn set_config(key: &str, value: Option<&str>) -> Result<()> {
+    let path = config::ensure_file()?;
+    let old =
+        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let verb = if value.is_some() { "set" } else { "unset" };
+    let new = edit::set_key(&old, key, value.map(edit::parse_value))
+        .with_context(|| format!("cannot {verb} `{key}` in {}", path.display()))?;
+    if new == old {
+        match value {
+            Some(_) => println!("`{key}` already has that value"),
+            None => println!("`{key}` is not set in {}", path.display()),
+        }
+        return Ok(());
+    }
+    fs::write(&path, new).with_context(|| format!("cannot write {}", path.display()))?;
+    println!("{verb} `{key}` in {}", path.display());
+    if platform::is_running() {
+        reload()
+    } else {
+        println!("imetapd is not running: the change applies when it starts");
+        Ok(())
+    }
+}
+
 /// Fails when the config file is invalid. `imetapd` has no console, so it would otherwise quit
 /// without a word.
 fn check_config() -> Result<()> {
@@ -379,18 +422,38 @@ fn check_config() -> Result<()> {
 /// the file, so the settings that other code reads at start (hooks, hotkeys, tray) all follow.
 fn reload() -> Result<()> {
     check_config()?;
-    if !platform::stop()? {
+    let Some(old) = platform::running_pid() else {
         println!("imetapd is not running, the configuration file is fine");
         return Ok(());
-    }
-    // Wait for the old instance to release its single-instance lock.
-    for _ in 0..50 {
-        if !platform::is_running() {
-            break;
+    };
+    let debug = platform::running_debug_log() == Some(true);
+    if platform::request_reload()? {
+        // It restarts itself, with its own executable, arguments and environment. The copy takes
+        // over once the old process has quit.
+        for _ in 0..60 {
+            sleep(Duration::from_millis(100));
+            if platform::running_pid().is_some_and(|pid| pid != old) {
+                println!("imetapd reloaded the configuration");
+                return Ok(());
+            }
         }
-        sleep(Duration::from_millis(100));
+        if platform::is_running() {
+            bail!(
+                "imetapd did not reload: it may read another configuration file than this command, which is invalid (run `imetap daemon run` in its environment to see the error)"
+            );
+        }
+        // An older imetapd quits on the request without starting a copy of itself.
+    } else {
+        platform::stop()?;
+        // Wait for the old instance to release its single-instance lock.
+        for _ in 0..50 {
+            if !platform::is_running() {
+                break;
+            }
+            sleep(Duration::from_millis(100));
+        }
     }
-    platform::start()?;
+    platform::start(debug)?;
     println!("imetapd reloaded the configuration");
     Ok(())
 }
@@ -405,7 +468,10 @@ mod platform {
     use crate::daemon_path::daemon_exe;
     use crate::state::Ime;
     use crate::win::{Engine, autostart, ime, init_com};
-    pub use crate::win::{is_running, open, run, running_debug_log, running_telemetry, stop};
+    pub use crate::win::{
+        is_running, open, request_reload, run, running_debug_log, running_pid, running_telemetry,
+        stop, wait_for_exit,
+    };
 
     /// Whether `switch telemetry` works here.
     pub const TELEMETRY_SUPPORTED: bool = true;
@@ -423,8 +489,10 @@ mod platform {
         Engine::new()
     }
 
-    pub fn start() -> Result<()> {
+    /// Starts the resident process in the background, with `--debug` when `debug` is set.
+    pub fn start(debug: bool) -> Result<()> {
         Command::new(daemon_exe()?)
+            .args(debug.then_some("--debug"))
             .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
             .spawn()
             .context("cannot start imetapd")?;
@@ -450,8 +518,9 @@ mod platform {
 #[cfg(target_os = "macos")]
 mod platform {
     pub use crate::mac::{
-        Engine, autostart_enabled, available_imes, is_running, open, run, running_debug_log,
-        running_telemetry, set_autostart, start, stop,
+        Engine, autostart_enabled, available_imes, is_running, open, request_reload, run,
+        running_debug_log, running_pid, running_telemetry, set_autostart, start, stop,
+        wait_for_exit,
     };
 
     /// Whether `switch telemetry` works here.
@@ -491,6 +560,13 @@ mod platform {
     pub fn running_debug_log() -> Option<bool> {
         None
     }
+    pub fn running_pid() -> Option<u32> {
+        None
+    }
+    pub fn request_reload() -> Result<bool> {
+        Ok(false)
+    }
+    pub fn wait_for_exit(_: u32, _: std::time::Duration) {}
     pub const TELEMETRY_SUPPORTED: bool = false;
     pub fn running_telemetry(_: Option<bool>) -> Option<bool> {
         None
@@ -511,7 +587,7 @@ mod platform {
     pub fn stop() -> Result<bool> {
         bail!("not supported on this platform yet")
     }
-    pub fn start() -> Result<()> {
+    pub fn start(_: bool) -> Result<()> {
         bail!("not supported on this platform yet")
     }
     pub fn autostart_enabled() -> bool {

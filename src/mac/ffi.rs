@@ -525,6 +525,8 @@ pub fn run_on_main(job: impl FnOnce() + Send + 'static) {
     unsafe { dispatch_async_f(&raw const _dispatch_main_q, context, run) };
 }
 
+/// `SIGHUP` on macOS.
+pub const SIGHUP: i32 = 1;
 /// `SIGUSR1` on macOS.
 pub const SIGUSR1: i32 = 30;
 /// `SIG_IGN`, the handler that ignores a signal.
