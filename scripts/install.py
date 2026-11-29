@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env -S uv run --managed-python --script
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["typer>=0.12", "rich>=13"]

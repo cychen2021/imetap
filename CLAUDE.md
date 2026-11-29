@@ -15,7 +15,7 @@ Windows (`src/win/`) and macOS (`src/mac/`) are both implemented and in use. `AG
 ```bash
 cargo build                                  # build
 uv run scripts/build.py [--check]            # release build, lists the binaries (--check: fmt, clippy, tests first)
-uv run scripts/install.py                    # cargo install, plus the signed app bundle on macOS
+uv run --managed-python scripts/install.py   # cargo install, plus the signed app bundle on macOS
 uv run scripts/uninstall.py [--purge]        # stop, remove the login entry, cargo uninstall, remove the app bundle
 cargo run -- <args>                          # run a subcommand, e.g. `cargo run -- status -v`
 cargo test                                   # all tests

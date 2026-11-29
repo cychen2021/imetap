@@ -22,7 +22,7 @@ The full documentation is in [`docs/`](docs/index.md):
 ## Quick start
 
 ```bash
-uv run scripts/install.py
+uv run --managed-python scripts/install.py
 imetap daemon start
 imetap autostart enable
 imetap --help

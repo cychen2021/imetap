@@ -1,9 +1,9 @@
 # Install
 
-Both platforms use the [uv](https://docs.astral.sh/uv/) script `scripts/install.py`. It builds imetap (a release build with `cargo install --path .`), installs `imetap` and `imetapd` into `~/.cargo/bin`, and restarts a running `imetapd`. No separate build step is needed first.
+Both platforms use the [uv](https://docs.astral.sh/uv/) script `scripts/install.py`, run with a Python that uv manages (`--managed-python`), so it does not depend on a system Python. It builds imetap (a release build with `cargo install --path .`), installs `imetap` and `imetapd` into `~/.cargo/bin`, and restarts a running `imetapd`. No separate build step is needed first.
 
 ```bash
-uv run scripts/install.py
+uv run --managed-python scripts/install.py
 imetap daemon start
 imetap autostart enable
 ```
