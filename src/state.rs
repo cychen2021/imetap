@@ -330,7 +330,14 @@ pub struct HudRule {
     window: u64,
     /// The window where a passive showing waits for a typing key.
     pending: Option<u64>,
+    /// `seen` and `last_text` before the pending showing, which they go back to when it is
+    /// dropped: the state it would have shown was never seen.
+    before_pending: (Option<Snapshot>, Option<Snapshot>),
+    /// The last state read.
     last: Option<Snapshot>,
+    /// The state a window switch showing compares with: the last state read, unless a pending
+    /// showing of a later one was dropped.
+    seen: Option<Snapshot>,
     last_text: Option<Snapshot>,
     /// How long a showing is on screen, in milliseconds.
     visible_ms: u64,
@@ -355,11 +362,13 @@ impl HudRule {
     }
 
     /// Records the window that has the focus, before a reading. A showing pending for another
-    /// window is dropped.
+    /// window is dropped, and the state it would have shown no longer counts as seen, so coming
+    /// back to a window in the state seen there before is no change.
     pub fn focus(&mut self, window: u64) {
         self.window = window;
         if self.pending.is_some_and(|pending| pending != window) {
             self.pending = None;
+            (self.seen, self.last_text) = self.before_pending;
         }
     }
 
@@ -396,9 +405,12 @@ impl HudRule {
     /// pending for the window, until a typing key there, a reading in another window, or any other
     /// showing.
     pub fn read(&mut self, now: Snapshot, reading: Reading) -> Decision {
+        let before = (self.seen, self.last_text);
         let changed = self.last != Some(now);
+        let unseen = self.seen != Some(now);
         let first = self.last.is_none();
         self.last = Some(now);
+        self.seen = Some(now);
         let show = match reading {
             Reading::Asked => {
                 self.last_text = Some(now);
@@ -408,7 +420,7 @@ impl HudRule {
                 self.last_text = Some(now);
                 true
             }
-            Reading::Changed { text_field: None } => changed && !first && self.on_window_switch,
+            Reading::Changed { text_field: None } => unseen && !first && self.on_window_switch,
             Reading::Changed {
                 text_field: Some(false),
             } => false,
@@ -440,6 +452,9 @@ impl HudRule {
             self.pending = None;
         }
         if show && passive && self.quiet {
+            if self.pending.is_none() {
+                self.before_pending = before;
+            }
             self.pending = Some(self.window);
             return Decision {
                 changed,
@@ -563,6 +578,20 @@ mod tests {
         rule.focus(4);
         assert!(!rule.pending());
         assert!(!rule.read(zh, typed(false, 2000)).show);
+        // Going back to a window in the state seen there, without typing on the way, shows nothing.
+        rule.focus(2);
+        rule.read(en, changed);
+        assert!(rule.read(en, typed(false, 2100)).show);
+        rule.focus(3);
+        assert!(!rule.read(zh, changed).show);
+        rule.focus(2);
+        let back = rule.read(en, changed);
+        // The tray follows the state read.
+        assert!(back.changed && !back.show);
+        assert!(!rule.pending());
+        assert!(!rule.read(en, typed(false, 2200)).show);
+        rule.focus(4);
+        rule.read(zh, changed);
         // The reminder waits too, and a pending showing and an onset on one key show once.
         assert!(!rule.read(zh, Reading::Reminder).show);
         rule.shown(2500);

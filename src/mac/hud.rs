@@ -221,15 +221,16 @@ pub fn tag_origin(mtm: MainThreadMarker, caret: ScreenRect) -> Option<NSPoint> {
         right: (rect.origin.x + rect.size.width).round() as i32,
         bottom: (primary_top - rect.origin.y).round() as i32,
     };
-    let area = screens
+    let screen = screens
         .iter()
-        .find(|screen| flip(screen.frame()).contains(caret.left, caret.top))
-        .map(|screen| flip(screen.visibleFrame()))?;
+        .find(|screen| flip(screen.frame()).contains(caret.left, caret.top))?;
+    let area = flip(screen.visibleFrame());
+    let screen = flip(screen.frame());
     let (width, height) = (
         (WIDTH as f64 * MINI_SCALE).round() as i32,
         (HEIGHT as f64 * MINI_SCALE).round() as i32,
     );
-    let (x, y) = place_at_caret(caret, area, width, height, CARET_GAP)?;
+    let (x, y) = place_at_caret(caret, screen, area, width, height, CARET_GAP)?;
     Some(NSPoint::new(x as f64, primary_top - (y + height) as f64))
 }
 

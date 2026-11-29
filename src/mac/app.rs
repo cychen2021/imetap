@@ -13,7 +13,9 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSStatusItem};
 use objc2_foundation::MainThreadMarker;
 
 use super::ffi::{self, Timer};
-use super::hooks::{self, HOLD, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap};
+use super::hooks::{
+    self, HOLD, HOLD_ARMED, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap,
+};
 use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
 use super::{
     Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
@@ -77,6 +79,8 @@ thread_local! {
     static HOLD_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
     /// The app whose restore holds the keys, which they were typed for.
     static HOLD_PID: Cell<u32> = const { Cell::new(0) };
+    /// When the keys began to be held, on the clock of `now_ms`, for the debug log.
+    static HOLD_SINCE: Cell<u64> = const { Cell::new(0) };
     /// How many times `ime_state.startup` has been tried.
     static STARTUP_ATTEMPT: Cell<u32> = const { Cell::new(0) };
     /// The app in front when imetapd started, which `ime_state.startup` acts on.
@@ -307,13 +311,16 @@ fn follow_focus(state: &mut State, snapshot: Snapshot, switched: bool) -> (Snaps
         });
         ime_state.reading(&key, snapshot)
     };
-    let hint = ime_state.hold_hint();
-    RESTORE_HINT.with(|h| *h.borrow_mut() = Some(hint));
     let Plan::Apply(target) = plan else {
+        let hint = ime_state.hold_hint();
+        RESTORE_HINT.with(|h| *h.borrow_mut() = Some(hint));
         return (snapshot, false);
     };
     let applied = state.engine.apply(target);
     let after = state.engine.snapshot();
+    ime_state.restored(after);
+    let hint = ime_state.hold_hint();
+    RESTORE_HINT.with(|h| *h.borrow_mut() = Some(hint));
     let error = match applied {
         Err(e) => Some(format!("cannot restore {target:?} in {}: {e:#}", key.exe)),
         Ok(()) if !target.holds(after) => Some(format!(
@@ -367,8 +374,9 @@ fn apply_startup() {
 }
 
 /// Holds the keys typed from now on when the app or window in front may get its state restored,
-/// until the next probe has restored it. Not while a modifier is down: the keys of a shortcut in
-/// progress go through. Returns whether a restore may follow, so the probe comes sooner.
+/// until the next probe has restored it. While a modifier is down the keys of a shortcut in
+/// progress go through, and the hold starts once every modifier is up (Command+` switches windows
+/// while Command is still held). Returns whether a restore may follow, so the probe comes sooner.
 fn hold_for_restore() -> bool {
     let pid = ffi::frontmost_pid() as u32;
     let window = if PER_WINDOW.get() {
@@ -383,9 +391,16 @@ fn hold_for_restore() -> bool {
     });
     // Keys held for the app or window before were typed there, so they go there first.
     release_hold();
-    if covered && !ffi::modifiers_down() {
-        HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
+    if covered {
+        if ffi::modifiers_down() {
+            HOLD_ARMED.set(true);
+            debug::log(|| format!("hold pid={pid} once the modifiers are up"));
+        } else {
+            HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
+            debug::log(|| format!("hold pid={pid}"));
+        }
         HOLD_PID.set(pid);
+        HOLD_SINCE.set(now_ms());
         if let Some(old) = HOLD_TIMER.take() {
             old.cancel();
         }
@@ -398,6 +413,7 @@ fn hold_for_restore() -> bool {
 /// calls it once the state is restored, the timer when that takes too long, and a focus change
 /// before it holds the keys for the next app.
 fn release_hold() {
+    HOLD_ARMED.set(false);
     let pid = HOLD_PID.replace(0);
     let keys = HOLD.with(|h| {
         let mut h = h.borrow_mut();
@@ -411,6 +427,15 @@ fn release_hold() {
     });
     if let Some(timer) = HOLD_TIMER.take() {
         timer.cancel();
+    }
+    if pid != 0 {
+        let held_ms = now_ms().saturating_sub(HOLD_SINCE.get());
+        debug::log(|| {
+            format!(
+                "hold released pid={pid} keys={} after {held_ms} ms",
+                keys.len()
+            )
+        });
     }
     for key in keys {
         let to = (pid != 0).then_some(pid);

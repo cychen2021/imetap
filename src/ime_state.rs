@@ -347,6 +347,8 @@ pub struct ImeState {
     records: HashMap<Slot, Snapshot>,
     /// The process and window of the last reading.
     here: Option<(u32, u64)>,
+    /// The state of the last reading, which a restore must differ from.
+    last: Option<Snapshot>,
 }
 
 impl ImeState {
@@ -371,6 +373,7 @@ impl ImeState {
         let window_entered = new_process || self.here != Some((key.pid, key.window));
         let process_entered = new_process || self.here.map(|(pid, _)| pid) != Some(key.pid);
         self.here = Some((key.pid, key.window));
+        self.last = Some(now);
         let slot = match kind {
             Kind::Untouched => return Plan::Keep,
             Kind::Fixed(target) if process_entered && !target.holds(now) => {
@@ -402,9 +405,16 @@ impl ImeState {
             Kind::Window => Some(Slot::Window(key.pid, key.window)),
         };
         self.here = Some((key.pid, key.window));
+        self.last = Some(now);
         if let Some(slot) = slot {
             self.records.insert(slot, now);
         }
+    }
+
+    /// Takes the state read after the platform applied a plan, which the next focus change starts
+    /// from.
+    pub fn restored(&mut self, after: Snapshot) {
+        self.last = Some(after);
     }
 
     /// How the state of the process of `key` is kept, and whether a process id seen before now
@@ -434,23 +444,29 @@ impl ImeState {
     }
 
     /// Where a focus change may lead to a restore, for the platform to hold the typed keys until it
-    /// is done.
+    /// is done. A record or fixed state that the last reading holds leads to none, so typing after
+    /// a focus change there is not held.
     pub fn hold_hint(&self) -> HoldHint {
+        let differs = |target: Target| self.last.is_none_or(|last| !target.holds(last));
         let mut hint = HoldHint {
-            unseen: self
-                .settings
-                .rules
-                .iter()
-                .any(|r| matches!(r.policy, Policy::Fixed(_))),
+            unseen: self.settings.rules.iter().any(|r| match r.policy {
+                Policy::Fixed(target) => differs(target),
+                _ => false,
+            }),
             ..HoldHint::default()
         };
         for (&pid, (_, kind)) in &self.processes {
             hint.seen.insert(pid);
-            if matches!(kind, Kind::Fixed(_)) {
+            if let Kind::Fixed(target) = kind
+                && differs(*target)
+            {
                 hint.pids.insert(pid);
             }
         }
-        for slot in self.records.keys() {
+        for (slot, record) in &self.records {
+            if !Target::of(*record).is_some_and(differs) {
+                continue;
+            }
             match *slot {
                 Slot::Global => hint.all = true,
                 Slot::Process(pid) => {
@@ -795,14 +811,23 @@ mod tests {
         assert!(hint.covers(1, 10));
         state.reading(&key(1, 10, "term.exe"), US);
         state.reading(&key(2, 20, "a.exe"), US);
-        state.reading(&key(3, 30, "b.exe"), US);
+        state.reading(&key(3, 30, "b.exe"), ZH);
         let hint = state.hold_hint();
         assert!(hint.covers(1, 11));
         assert!(hint.covers(2, 21));
         assert!(!hint.covers(3, 30));
+        // Where the record or the fixed state is the state now, nothing is restored.
+        state.reading(&key(3, 30, "b.exe"), US);
+        let hint = state.hold_hint();
+        assert!(!hint.covers(1, 11));
+        assert!(!hint.covers(2, 21));
+        assert!(!hint.covers(4, 40));
         let mut global = ImeState::new(settings(Scope::Global, &[]));
         assert!(!global.hold_hint().covers(1, 10));
         global.reading(&key(1, 10, "a.exe"), US);
+        assert!(!global.hold_hint().covers(9, 90));
+        global.switched(&key(1, 10, "a.exe"), ZH);
+        global.reading(&key(2, 20, "b.exe"), US);
         assert!(global.hold_hint().covers(9, 90));
     }
 }

@@ -54,11 +54,13 @@ impl ScreenRect {
 }
 
 /// Where the top-left corner of a tag of `width` by `height` goes for a text caret: just below and to
-/// the right of it, by `gap`, inside the monitor's work area `area`. Above the caret when there is no
-/// room below. `None` when the caret is clearly bogus: at 0,0, with no height or a height of half
-/// the screen, or outside the work area.
+/// the right of it, by `gap`, inside the work area `area` of the monitor `screen`. Above the caret
+/// when there is no room below, also when the caret is outside the work area, under the Dock or the
+/// taskbar. `None` when the caret is clearly bogus: at 0,0, with no height or a height of half the
+/// screen, or off the monitor.
 pub fn place_at_caret(
     caret: ScreenRect,
+    screen: ScreenRect,
     area: ScreenRect,
     width: i32,
     height: i32,
@@ -68,7 +70,7 @@ pub fn place_at_caret(
         || caret.height() <= 0
         || caret.height() > area.height() / 2
         || caret.width() < 0
-        || !area.contains(caret.left, caret.top);
+        || !screen.contains(caret.left, caret.top);
     if bogus {
         return None;
     }
@@ -118,6 +120,10 @@ mod tests {
         right: 1920,
         bottom: 1040,
     };
+    const SCREEN: ScreenRect = ScreenRect {
+        bottom: 1080,
+        ..AREA
+    };
 
     fn caret(left: i32, top: i32, height: i32) -> ScreenRect {
         ScreenRect {
@@ -131,13 +137,18 @@ mod tests {
     #[test]
     fn the_tag_goes_below_right_of_the_caret_inside_the_work_area() {
         assert_eq!(
-            place_at_caret(caret(500, 300, 20), AREA, 72, 30, 4),
+            place_at_caret(caret(500, 300, 20), SCREEN, AREA, 72, 30, 4),
             Some((506, 324))
         );
         // At the right edge it is pulled in, at the bottom it goes above the caret.
         assert_eq!(
-            place_at_caret(caret(1900, 1010, 20), AREA, 72, 30, 4),
+            place_at_caret(caret(1900, 1010, 20), SCREEN, AREA, 72, 30, 4),
             Some((1848, 976))
+        );
+        // Under the taskbar or the Dock it goes above the caret, inside the work area.
+        assert_eq!(
+            place_at_caret(caret(500, 1050, 20), SCREEN, AREA, 72, 30, 4),
+            Some((506, 1010))
         );
         // On a second monitor to the left, with negative coordinates.
         let left = ScreenRect {
@@ -146,17 +157,33 @@ mod tests {
             right: 0,
             bottom: 1040,
         };
+        let left_screen = ScreenRect {
+            bottom: 1080,
+            ..left
+        };
         assert_eq!(
-            place_at_caret(caret(-100, 50, 20), left, 72, 30, 4),
+            place_at_caret(caret(-100, 50, 20), left_screen, left, 72, 30, 4),
             Some((-94, 74))
         );
     }
 
     #[test]
     fn a_bogus_caret_gives_no_place() {
-        assert_eq!(place_at_caret(caret(0, 0, 20), AREA, 72, 30, 4), None);
-        assert_eq!(place_at_caret(caret(500, 300, 0), AREA, 72, 30, 4), None);
-        assert_eq!(place_at_caret(caret(500, 300, 800), AREA, 72, 30, 4), None);
-        assert_eq!(place_at_caret(caret(2500, 300, 20), AREA, 72, 30, 4), None);
+        assert_eq!(
+            place_at_caret(caret(0, 0, 20), SCREEN, AREA, 72, 30, 4),
+            None
+        );
+        assert_eq!(
+            place_at_caret(caret(500, 300, 0), SCREEN, AREA, 72, 30, 4),
+            None
+        );
+        assert_eq!(
+            place_at_caret(caret(500, 300, 800), SCREEN, AREA, 72, 30, 4),
+            None
+        );
+        assert_eq!(
+            place_at_caret(caret(2500, 300, 20), SCREEN, AREA, 72, 30, 4),
+            None
+        );
     }
 }

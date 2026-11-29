@@ -13,6 +13,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::io;
 use std::mem;
 use std::ptr::{self, NonNull};
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 use block2::RcBlock;
@@ -426,15 +427,35 @@ fn ax_bounds(element: CFTypeRef, range: CFRange) -> Option<CGRect> {
 /// `kAXBoundsForRangeParameterizedAttribute`, in points from the top-left corner of the primary
 /// screen. A bare caret often has bounds with no height, so the character before it stands in and
 /// the caret is its right edge. `None` when the focused element has no text or does not answer.
+///
+/// The focused element is asked of the frontmost app first: the system-wide element cannot reach
+/// it in some apps, Safari among them. The system-wide element is the fallback, for a text field
+/// of another process (Spotlight), unless the app took the whole timeout.
 pub fn focused_caret() -> Option<ScreenRect> {
+    let start = Instant::now();
+    let pid = frontmost_pid();
+    let from_app = (pid > 0)
+        .then(|| {
+            // SAFETY: creates an element for the application, released by `Owned`.
+            let app = Owned(unsafe { AXUIElementCreateApplication(pid as i32) });
+            focused_caret_of(app)
+        })
+        .flatten();
+    if from_app.is_some() || start.elapsed().as_secs_f32() >= AX_TIMEOUT_SECS {
+        return from_app;
+    }
     // SAFETY: the system-wide element is ours and released by `Owned`.
-    let system = Owned(unsafe { AXUIElementCreateSystemWide() });
-    if system.0.is_null() {
+    focused_caret_of(Owned(unsafe { AXUIElementCreateSystemWide() }))
+}
+
+/// `focused_caret` asked of `root`, the system-wide element or an application's.
+fn focused_caret_of(root: Owned) -> Option<ScreenRect> {
+    if root.0.is_null() {
         return None;
     }
     // SAFETY: sets the timeout of requests made through this element, a local CF object.
-    unsafe { AXUIElementSetMessagingTimeout(system.0, AX_TIMEOUT_SECS) };
-    let focused = ax_attribute(system.0, c"AXFocusedUIElement")?;
+    unsafe { AXUIElementSetMessagingTimeout(root.0, AX_TIMEOUT_SECS) };
+    let focused = ax_attribute(root.0, c"AXFocusedUIElement")?;
     let range_value = ax_attribute(focused.0, c"AXSelectedTextRange")?;
     let mut range = CFRange::default();
     // SAFETY: reads a CFRange out of the AXValue into a local.

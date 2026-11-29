@@ -588,6 +588,7 @@ fn follow_focus(
     let applied = engine.apply(target);
     thread::sleep(SETTLE);
     let after = engine.snapshot();
+    state.restored(after);
     let error = match applied {
         Err(e) => Some(format!("cannot restore {target:?} in {}: {e:#}", key.exe)),
         Ok(()) if !target.holds(after) => Some(format!(

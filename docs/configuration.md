@@ -6,7 +6,7 @@ To change one setting without opening the file, use `imetap config set <key> <va
 
 ## HUD position
 
-With `hud.position = "adhere"`, every showing of the HUD is a small tag (72 by 30 points, the same colours and labels as the box) just below and to the right of the text caret, or above it when there is no room below, inside the work area of the caret's screen. It is click-through and never takes the focus. Where the caret cannot be found, or the app reports a bogus one (at 0,0 or on no screen), that showing uses the box. On Windows imetap asks, in order, the system caret, the MSAA caret object and the UI Automation text selection. On macOS it asks the focused element's selected text range through Accessibility. The debug log has a `caret` line for each showing, with the source that worked.
+With `hud.position = "adhere"`, every showing of the HUD is a small tag (72 by 30 points, the same colours and labels as the box) just below and to the right of the text caret, or above it when there is no room below or the caret is under the Dock or the taskbar, inside the work area of the caret's screen. It is click-through and never takes the focus. Where the caret cannot be found, or the app reports a bogus one (at 0,0 or on no screen), that showing uses the box. On Windows imetap asks, in order, the system caret, the MSAA caret object and the UI Automation text selection. On macOS it asks the focused element's selected text range through Accessibility. The debug log has a `caret` line for each showing, with the source that worked.
 
 Apps that give no caret on Windows: VS Code (and other Electron apps, unless their accessibility support is on). Every other app tested (Notepad, Word, Edge, Firefox, Windows Terminal) gives one.
 
@@ -16,7 +16,7 @@ With `hud.on_typing_onset = true`, the HUD also shows on the first key that type
 
 ## Quiet mode
 
-With `hud.quiet = true`, the passive showings, the window switch showing and the reminder, do not show right away. They wait for the next key that types a character in the window where they came up, and show with it, with no pause needed. If the focus leaves that window first, the showing is dropped, so passing through windows without typing shows nothing. On macOS the window is the frontmost application, since macOS tells of no window changes inside one. The showings you ask for (hotkeys, double and triple Ctrl taps, the tray or menu bar icon) and the typing onsets still show at once, and a waiting showing and a typing onset on the same key show once. It applies to both `hud.position` values.
+With `hud.quiet = true`, the passive showings, the window switch showing and the reminder, do not show right away. They wait for the next key that types a character in the window where they came up, and show with it, with no pause needed. If the focus leaves that window first, the showing is dropped, so passing through windows without typing shows nothing, and coming back to a window in the state you last saw shows nothing either. On macOS the window is the frontmost application, since macOS tells of no window changes inside one. The showings you ask for (hotkeys, double and triple Ctrl taps, the tray or menu bar icon) and the typing onsets still show at once, and a waiting showing and a typing onset on the same key show once. It applies to both `hud.position` values.
 
 ## Input state per process
 

@@ -84,7 +84,7 @@ impl Engine {
 
     pub fn set(&self, ime: Ime) -> Result<()> {
         let Some(id) = source_id(ime) else {
-            bail!("{} is not available on macOS", ime.name())
+            bail!("{} is not installed, or is left out of `imes`", ime.name())
         };
         ffi::select_source(id)?;
         // Mingkuai has its own mode, so it is never the source the double tap goes back to.

@@ -12,7 +12,7 @@ use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, type
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
 use crate::hud::reminder::now_ms;
-use crate::input::hold::KeyHold;
+use crate::input::hold::{KeyHold, Reason};
 use crate::input::onset::{HudOnset, Press};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
@@ -24,6 +24,8 @@ const KEYCODE_DELETE: i64 = 51;
 const KEYCODE_ESCAPE: i64 = 53;
 const KEYCODE_RETURN: i64 = 36;
 const KEYCODE_TAB: i64 = 48;
+const KEYCODE_SPACE: i64 = 49;
+const KEYCODE_GRAVE: i64 = 50;
 /// The key codes of the keypad keys that type a character (`kVK_ANSI_Keypad*`).
 const KEYPAD_KEYCODES: [i64; 16] = [
     65, 67, 69, 75, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92,
@@ -47,6 +49,9 @@ thread_local! {
     /// Key presses and releases typed while the input state is restored (`[ime_state]`). Modifier
     /// changes go through, since each held event carries its flags.
     pub static HOLD: RefCell<KeyHold<HeldEvent>> = RefCell::new(KeyHold::default());
+    /// A restore may follow a focus change that came while a modifier was down, so the hold starts
+    /// once every modifier is up.
+    pub static HOLD_ARMED: Cell<bool> = const { Cell::new(false) };
     /// The hotkeys of `config.toml`.
     pub static HOTKEYS: RefCell<Vec<Hotkey>> = const { RefCell::new(Vec::new()) };
     static MAIN_TAP: Cell<Option<EventTap>> = const { Cell::new(None) };
@@ -178,6 +183,10 @@ fn on_event(event: &TapEvent) -> bool {
             }
             // Shift, Ctrl, Option, Command and Caps Lock type nothing alone.
             hud_onset(|o| o.key(Press::Modifier, now_ms()));
+            let modifiers = ffi::FLAG_SHIFT | ffi::FLAG_CONTROL | ffi::FLAG_ALT | ffi::FLAG_COMMAND;
+            if flags & modifiers == 0 && HOLD_ARMED.with(|a| a.replace(false)) {
+                HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
+            }
         }
         ffi::KEY_DOWN => {
             let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
@@ -235,14 +244,31 @@ fn on_event(event: &TapEvent) -> bool {
     true
 }
 
-/// Offers a key event to the hold. Returns true when it is held, so the tap swallows it.
+/// Offers a key event to the hold. Returns true when it is held, so the tap swallows it. The keys
+/// the system acts on itself always go through, since a key posted to the app later never reaches
+/// the system.
 fn hold(code: i64, flags: u64, down: bool) -> bool {
+    if system_key(code, flags) {
+        return false;
+    }
     let event = HeldEvent {
         code: code as u16,
         flags,
         down,
     };
     HOLD.with(|h| h.borrow_mut().capture(event))
+}
+
+/// Whether a key is one of the system's own shortcuts: Command+Tab and Command+` switch apps and
+/// windows, and Command+Space and Control+Space open Spotlight and switch the input source.
+fn system_key(code: i64, flags: u64) -> bool {
+    let command = flags & ffi::FLAG_COMMAND != 0;
+    let control = flags & ffi::FLAG_CONTROL != 0;
+    match code {
+        KEYCODE_TAB | KEYCODE_GRAVE => command,
+        KEYCODE_SPACE => command || control,
+        _ => false,
+    }
 }
 
 /// Sorts a key press for the run of letters to retype.

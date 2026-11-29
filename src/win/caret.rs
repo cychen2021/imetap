@@ -11,7 +11,7 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
 };
@@ -102,16 +102,16 @@ fn place_for(caret: ScreenRect, source: &'static str) -> Option<TagPlace> {
         GetMonitorInfoW(monitor, &mut info).ok().ok()?;
         let (mut dpi, mut dpi_y) = (96, 96);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-        let work = info.rcWork;
-        let area = ScreenRect {
-            left: work.left,
-            top: work.top,
-            right: work.right,
-            bottom: work.bottom,
+        let rect = |r: RECT| ScreenRect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
         };
+        let (screen, area) = (rect(info.rcMonitor), rect(info.rcWork));
         let (width, height, scale) = tag_size(dpi);
         let gap = (CARET_GAP as f32 * scale / MINI_SCALE as f32).round() as i32;
-        let (x, y) = place_at_caret(caret, area, width, height, gap)?;
+        let (x, y) = place_at_caret(caret, screen, area, width, height, gap)?;
         Some(TagPlace { x, y, dpi, source })
     }
 }
