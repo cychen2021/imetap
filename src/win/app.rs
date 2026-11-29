@@ -27,7 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::hooks::{
-    HOLD, HOLD_ENABLED, Hooks, MAIN, REMIND_PENDING, REMINDER, TAP, TAP_ENABLED, WAIT_FOR_TEXT,
+    HOLD, HOLD_ENABLED, Hooks, MAIN, REMIND_PENDING, REMINDER, RETYPE, RETYPE_ENABLED, TAP,
+    TAP_ENABLED, WAIT_FOR_TEXT,
 };
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
 use super::hud::Hud;
@@ -36,6 +37,7 @@ use crate::config::Config;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::hold::HeldKey;
+use crate::input::retype::Letters;
 use crate::input::tap::{Tap, TapDetector};
 use crate::protocol::mingkuai as mingkuai_wire;
 use crate::state::{HudRule, Ime, Reading, Snapshot};
@@ -81,6 +83,8 @@ const APPLY: Duration = Duration::from_millis(50);
 enum Job {
     Set(Ime),
     Toggle,
+    /// Toggle and type the letters of the run again in the new mode.
+    Retype(Box<Letters>),
     /// Just read the state.
     Probe,
     /// Read the state and whether focus is in a text field.
@@ -152,6 +156,7 @@ pub fn run(config: Config) -> Result<()> {
     TAP.with(|t| *t.borrow_mut() = tap);
     TAP_ENABLED.with(|t| t.set(config.tap.enabled));
     HOLD_ENABLED.with(|h| h.set(config.tap.hold_input));
+    RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());
@@ -234,13 +239,15 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
             let label = match &job {
                 Job::Set(ime) => format!("set {ime:?}"),
                 Job::Toggle => "toggle".to_string(),
+                // Only the length: the letters are private.
+                Job::Retype(letters) => format!("retype {} letters", letters.len()),
                 Job::Show => "show".to_string(),
                 Job::MingkuaiMode => "mingkuai mode".to_string(),
                 Job::Probe => "probe".to_string(),
                 Job::Check => "check".to_string(),
                 Job::Replay(keys) => format!("replay {} keys", keys.len()),
             };
-            let toggled = matches!(job, Job::Toggle);
+            let toggled = matches!(job, Job::Toggle | Job::Retype(_));
             let target = match &job {
                 Job::Set(ime) => Some(*ime),
                 _ => None,
@@ -250,6 +257,7 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
             let (action, force) = match job {
                 Job::Set(ime) => (Some(engine.set(ime)), true),
                 Job::Toggle => (Some(engine.toggle()), true),
+                Job::Retype(letters) => (Some(engine.retype(&letters)), true),
                 Job::Show => (None, true),
                 Job::Probe | Job::Check | Job::MingkuaiMode => (None, false),
                 Job::Replay(keys) => {
@@ -261,7 +269,7 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                 }
             };
             if toggled {
-                // The toggle is in. Let the input method apply it, then release the held-back keys.
+                // The toggle and any retyped letters are in. Let the input method apply it, then release the held-back keys.
                 thread::sleep(APPLY);
                 post(WM_DRAIN);
             }
@@ -409,6 +417,16 @@ fn drain(hwnd: HWND) {
     }
 }
 
+/// The job of a double tap: retype the run of letters it took, or just toggle.
+fn toggle_job() -> Job {
+    let letters = RETYPE.with(|r| r.borrow_mut().take_for_toggle());
+    if letters.is_empty() {
+        Job::Toggle
+    } else {
+        Job::Retype(Box::new(letters))
+    }
+}
+
 /// Adds the tray icon (`add`) or brings it up to date, and frees the icon it replaces.
 fn update_tray(hwnd: HWND, snapshot: Option<Snapshot>, add: bool) {
     let lang_indicator = APP.with(|a| {
@@ -503,7 +521,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_TAP => {
-            send(Job::Toggle);
+            send(toggle_job());
             LRESULT(0)
         }
         WM_TAP_PENDING => {
@@ -516,7 +534,7 @@ unsafe extern "system" fn window_proc(
             // SAFETY: stops the timer set above.
             unsafe { KillTimer(Some(hwnd), TIMER_TRIPLE).ok() };
             if TAP.with(|t| t.borrow_mut().expire()) == Tap::Double {
-                send(Job::Toggle);
+                send(toggle_job());
             }
             LRESULT(0)
         }

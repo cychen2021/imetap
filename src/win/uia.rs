@@ -149,6 +149,16 @@ pub fn is_shell_class(class: &str) -> bool {
 }
 
 impl TrayReader {
+    /// Whether the element that has keyboard focus is a password field. `None` when it cannot be
+    /// told.
+    pub fn focus_is_password(&self) -> Option<bool> {
+        // SAFETY: every call below works on COM objects owned by this function.
+        unsafe {
+            let element = self.uia.GetFocusedElement().ok()?;
+            Some(element.CurrentIsPassword().ok()?.as_bool())
+        }
+    }
+
     /// What UI Automation reports for the element that has keyboard focus.
     pub fn focus_info(&self) -> Option<FocusInfo> {
         // SAFETY: every call below works on COM objects owned by this function.

@@ -18,10 +18,16 @@ use super::app::{TIMER_HOLD, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_T
 use crate::config::Config;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::hold::{HeldKey, KeyHold};
+use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
 
-/// The longest keys are held back.
-const HOLD_TIMEOUT_MS: u32 = 1000;
+/// The longest keys are held back. A retype reads the focus and the mode first, so it takes longer
+/// than a plain toggle.
+const HOLD_TIMEOUT_MS: u32 = 1500;
+
+const VK_BACK: u32 = 0x08;
+const VK_LCONTROL: u32 = 0xA2;
+const VK_RCONTROL: u32 = 0xA3;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_OBJECT_FOCUS: u32 = 0x8005;
@@ -39,6 +45,9 @@ thread_local! {
     /// Keys typed while a double tap is applied.
     pub static HOLD: RefCell<KeyHold> = RefCell::new(KeyHold::default());
     pub static HOLD_ENABLED: Cell<bool> = const { Cell::new(false) };
+    /// The letters typed since the last break, which a double tap retypes. Never logged.
+    pub static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
+    pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
     /// `None` when the reminder is off.
     pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
     /// The last check found focus outside a text field, so focus events, key presses and clicks
@@ -69,7 +78,9 @@ impl Hooks {
                 mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(instance), 0).ok();
             }
             let mut watched = vec![EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_IME_CHANGE];
-            if config.hud.wait_for_text_field {
+            // A focus change ends the run of letters to retype.
+            let retype = config.tap.enabled && config.tap.retype;
+            if config.hud.wait_for_text_field || retype {
                 watched.push(EVENT_OBJECT_FOCUS);
             }
             let events = watched
@@ -118,6 +129,30 @@ fn note_activity() {
     });
     if resumed {
         post_main(WM_REMIND);
+    }
+}
+
+/// Sorts a key event for the run of letters to retype. `None` for releases other than Ctrl's.
+fn typed(vk: u32, scan: u32, message: u32) -> Option<Typed> {
+    let ctrl = matches!(vk, VK_LCONTROL | VK_RCONTROL);
+    match message {
+        WM_KEYDOWN | WM_SYSKEYDOWN if ctrl => Some(Typed::Ctrl { down: true }),
+        WM_KEYUP | WM_SYSKEYUP if ctrl => Some(Typed::Ctrl { down: false }),
+        // With Alt held, a key comes as WM_SYSKEYDOWN.
+        WM_SYSKEYDOWN => Some(Typed::Break),
+        WM_KEYDOWN => Some(match vk {
+            0x41..=0x5A => Typed::Letter(Letter { vk, scan }),
+            VK_BACK => Typed::Backspace,
+            _ => Typed::Break,
+        }),
+        _ => None,
+    }
+}
+
+/// Feeds the run of letters to retype, when that is on.
+fn retype(update: impl FnOnce(&mut Retype)) {
+    if RETYPE_ENABLED.with(Cell::get) {
+        RETYPE.with(|r| update(&mut r.borrow_mut()));
     }
 }
 
@@ -184,10 +219,18 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 Key::Other
             };
             let now = info.time as u64;
-            let tap = TAP.with(|t| match wparam.0 as u32 {
+            let message = wparam.0 as u32;
+            let tap = TAP.with(|t| match message {
                 WM_KEYDOWN | WM_SYSKEYDOWN => t.borrow_mut().key_down(key, now),
                 WM_KEYUP | WM_SYSKEYUP => t.borrow_mut().key_up(key, now),
                 _ => Tap::None,
+            });
+            // The tap first, so that a key resolving a pending double tap starts the next run.
+            retype(|r| {
+                r.tap(tap, now);
+                if let Some(typed) = typed(info.vkCode, info.scanCode, message) {
+                    r.key(typed, now);
+                }
             });
             // A key typed while a double tap is being applied waits for it. This runs before
             // `post_tap`, so the Ctrl release that completes the double tap itself goes through.
@@ -223,7 +266,13 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             if WAIT_FOR_TEXT.with(Cell::get) {
                 post_main(WM_PASSIVE);
             }
-            post_tap(TAP.with(|t| t.borrow_mut().pointer()));
+            let tap = TAP.with(|t| t.borrow_mut().pointer());
+            // A click may move the caret, so it ends the run of letters.
+            retype(|r| {
+                r.tap(tap, info.time as u64);
+                r.clear();
+            });
+            post_tap(tap);
         }
     }
     // SAFETY: passing the event on, unchanged.
@@ -239,6 +288,9 @@ unsafe extern "system" fn win_event_proc(
     _: u32,
     _: u32,
 ) {
+    if matches!(event, EVENT_OBJECT_FOCUS | EVENT_SYSTEM_FOREGROUND) {
+        retype(Retype::clear);
+    }
     if event == EVENT_OBJECT_FOCUS {
         // Only interesting while the HUD waits for a text field. Focus moves all the time.
         if WAIT_FOR_TEXT.with(Cell::get) {

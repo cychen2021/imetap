@@ -138,6 +138,22 @@ pub fn replay(keys: &[HeldKey]) -> Result<()> {
     Ok(())
 }
 
+/// Presses and releases one key `times` times.
+pub fn tap_key(vk: VIRTUAL_KEY, times: usize) -> Result<()> {
+    let inputs: Vec<INPUT> = (0..times)
+        .flat_map(|_| [key_input(vk, false), key_input(vk, true)])
+        .collect();
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: `inputs` is a valid slice of fully initialised INPUT structures.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        bail!("SendInput injected {sent} of {} key events", inputs.len());
+    }
+    Ok(())
+}
+
 /// Presses the configured IME toggle hotkey.
 pub fn send_toggle() -> Result<()> {
     let combo = configured();
