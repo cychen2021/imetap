@@ -4,6 +4,7 @@
 //! Everything runs on the main run loop, apart from the thread that watches the mode of Mingkuai.
 
 use std::cell::{Cell, RefCell};
+use std::process;
 use std::thread;
 
 use anyhow::Result;
@@ -12,7 +13,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSStatusItem};
 use objc2_foundation::MainThreadMarker;
 
 use super::ffi::{self, Timer};
-use super::hooks::{self, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap};
+use super::hooks::{self, HOLD, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap};
 use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
 use super::{
     Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
@@ -22,6 +23,8 @@ use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::MINI_SCALE;
 use crate::hud::reminder::{Reminder, now_ms};
+use crate::ime_state::{FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target};
+use crate::input::hold::Reason;
 use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
@@ -30,6 +33,15 @@ use crate::telemetry::{self, Context, Event};
 
 /// How long input-source and focus notifications may settle before the state is read.
 const DEBOUNCE_SECS: f64 = 0.25;
+/// The same, when focus came to an app or window where the input state may be restored, while the
+/// keys typed there are held.
+const FAST_DEBOUNCE_SECS: f64 = 0.05;
+/// The longest keys are held back for a restore of the input state.
+const HOLD_TIMEOUT_SECS: f64 = 2.5;
+/// How often, and how far apart, the startup state is tried, since at login an input method's
+/// server may not be up yet.
+const STARTUP_ATTEMPTS: u32 = 10;
+const STARTUP_RETRY_SECS: f64 = 1.0;
 
 struct State {
     mtm: MainThreadMarker,
@@ -44,6 +56,10 @@ struct State {
     probe_timer: Option<Timer>,
     /// The id and context of the last telemetry onset, which its mode error is tagged with.
     last_onset: Option<(u64, Context)>,
+    /// `None` when imetap never acts on a focus change.
+    ime_state: Option<ImeState>,
+    /// `ime_state.startup`.
+    startup: Option<Target>,
 }
 
 thread_local! {
@@ -52,6 +68,15 @@ thread_local! {
     pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
     /// The next probe shows the HUD even if nothing changed.
     static REMIND_PENDING: Cell<bool> = const { Cell::new(false) };
+    /// Where a focus change may lead to a restore of the input state, set after each reading.
+    static RESTORE_HINT: RefCell<Option<HoldHint>> = const { RefCell::new(None) };
+    /// Windows keep their own state (`per_window` or a `persist_per_window` rule), so the focused
+    /// window is watched and named.
+    static PER_WINDOW: Cell<bool> = const { Cell::new(false) };
+    /// Ends a hold of the keys that was never released.
+    static HOLD_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
+    /// How many times `ime_state.startup` has been tried.
+    static STARTUP_ATTEMPT: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Runs the tool until the user quits from the status item menu.
@@ -91,6 +116,17 @@ pub fn run(config: Config) -> Result<()> {
         config.hud.quiet,
         config.hud.visible_ms(),
     );
+    // Checked when the file was loaded.
+    let settings = config.ime_state(Platform::CURRENT)?;
+    PER_WINDOW.set(
+        settings.scope == Scope::PerWindow
+            || settings
+                .rules
+                .iter()
+                .any(|r| r.policy == Policy::PersistPerWindow),
+    );
+    let startup = settings.startup;
+    let ime_state = settings.follows_focus().then(|| ImeState::new(settings));
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             mtm,
@@ -102,6 +138,8 @@ pub fn run(config: Config) -> Result<()> {
             rule,
             probe_timer: None,
             last_onset: None,
+            ime_state,
+            startup,
         })
     });
 
@@ -110,6 +148,10 @@ pub fn run(config: Config) -> Result<()> {
     if mingkuai_wire::enabled() {
         spawn_mingkuai_watcher();
     }
+    if PER_WINDOW.get() {
+        ffi::watch_focused_window(ffi::frontmost_pid() as u32, window_changed);
+    }
+    apply_startup();
     probe(Reading::Changed { text_field: None });
     app.run();
     Ok(())
@@ -159,6 +201,9 @@ fn act(action: Action) {
             eprintln!("imetap: {e:#}");
         }
         let snapshot = state.engine.snapshot();
+        // The state after a switch is the user's choice in that app or window.
+        let switched = !matches!(action, Action::Show);
+        let (snapshot, _) = follow_focus(state, snapshot, switched);
         debug::log(|| {
             format!(
                 "action {} error={:?} snapshot={snapshot:?}",
@@ -199,7 +244,8 @@ fn is_english(snapshot: Snapshot) -> bool {
     snapshot.ime == Ime::Us || snapshot.chinese == Some(false)
 }
 
-/// Reads the state, and shows the HUD as `reading` and the HUD rule decide.
+/// Reads the state, restores the state of the app or window in front when `[ime_state]` says so,
+/// and shows the HUD as `reading` and the HUD rule decide. A restore that fell short always shows.
 fn probe(reading: Reading) {
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else {
@@ -207,10 +253,153 @@ fn probe(reading: Reading) {
         };
         let Some(state) = s.as_mut() else { return };
         let snapshot = state.engine.snapshot();
+        // A change of mode inside Mingkuai is a switch of the user.
+        let switched = matches!(reading, Reading::MingkuaiMode);
+        let (snapshot, fell_short) = follow_focus(state, snapshot, switched);
+        let reading = if fell_short { Reading::Asked } else { reading };
         if read_state(state, snapshot, reading) {
             show_hud(state, snapshot);
         }
     });
+    release_hold();
+}
+
+/// Where a reading is taken: the frontmost app and, when windows keep their own state, its
+/// focused window. `None` for imetap itself and when no app is in front.
+fn focus_key() -> Option<FocusKey> {
+    let pid = ffi::frontmost_pid() as u32;
+    if pid == 0 || pid == process::id() {
+        return None;
+    }
+    Some(FocusKey {
+        pid,
+        window: if PER_WINDOW.get() {
+            ffi::focused_window(pid)
+        } else {
+            0
+        },
+        exe: ffi::frontmost_exe(),
+        bundle: ffi::frontmost_bundle_id(),
+    })
+}
+
+/// Hands a reading to `[ime_state]`, and restores the state it plans. `switched` marks the reading
+/// after a switch of the user, which is recorded, never restored over. Returns the state then in
+/// effect, and whether a restore fell short of its target.
+fn follow_focus(state: &mut State, snapshot: Snapshot, switched: bool) -> (Snapshot, bool) {
+    let Some(ime_state) = state.ime_state.as_mut() else {
+        return (snapshot, false);
+    };
+    let Some(key) = focus_key() else {
+        return (snapshot, false);
+    };
+    let plan = if switched {
+        ime_state.switched(&key, snapshot);
+        Plan::Keep
+    } else {
+        ime_state.prune(|pid, window| match window {
+            None => ffi::process_alive(pid),
+            Some(window) => ffi::window_open(window),
+        });
+        ime_state.reading(&key, snapshot)
+    };
+    let hint = ime_state.hold_hint();
+    RESTORE_HINT.with(|h| *h.borrow_mut() = Some(hint));
+    let Plan::Apply(target) = plan else {
+        return (snapshot, false);
+    };
+    let applied = state.engine.apply(target);
+    let after = state.engine.snapshot();
+    let error = match applied {
+        Err(e) => Some(format!("cannot restore {target:?} in {}: {e:#}", key.exe)),
+        Ok(()) if !target.holds(after) => Some(format!(
+            "restored {target:?} in {} but the state is {after:?}",
+            key.exe
+        )),
+        Ok(()) => None,
+    };
+    debug::log(|| {
+        format!(
+            "restore {target:?} exe={} from={snapshot:?} to={after:?} error={error:?}",
+            key.exe
+        )
+    });
+    if let Some(e) = &error {
+        eprintln!("imetap: {e}");
+    }
+    (after, error.is_some())
+}
+
+/// Sets `ime_state.startup`, and tries again a few times while it fails, since at login an input
+/// method's server may not be up yet. The state it ends in shows when it gives up.
+fn apply_startup() {
+    let attempt = STARTUP_ATTEMPT.get() + 1;
+    STARTUP_ATTEMPT.set(attempt);
+    let failed = STATE.with(|s| {
+        let Ok(s) = s.try_borrow() else {
+            return None;
+        };
+        let state = s.as_ref()?;
+        let target = state.startup?;
+        let error = state.engine.apply(target).err()?;
+        debug::log(|| format!("startup {target:?} attempt {attempt}: {error:#}"));
+        Some(error)
+    });
+    let Some(error) = failed else { return };
+    if attempt < STARTUP_ATTEMPTS {
+        ffi::schedule_once(STARTUP_RETRY_SECS, apply_startup);
+    } else {
+        eprintln!("imetap: cannot set ime_state.startup: {error:#}");
+        probe(Reading::Asked);
+    }
+}
+
+/// Holds the keys typed from now on when the app or window in front may get its state restored,
+/// until the next probe has restored it. Not while a modifier is down: the keys of a shortcut in
+/// progress go through. Returns whether a restore may follow, so the probe comes sooner.
+fn hold_for_restore() -> bool {
+    let pid = ffi::frontmost_pid() as u32;
+    let window = if PER_WINDOW.get() {
+        ffi::focused_window(pid)
+    } else {
+        0
+    };
+    let covered = RESTORE_HINT.with(|h| {
+        h.borrow()
+            .as_ref()
+            .is_some_and(|hint| hint.covers(pid, window))
+    });
+    if covered && !ffi::modifiers_down() {
+        HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
+        if let Some(old) = HOLD_TIMER.take() {
+            old.cancel();
+        }
+        HOLD_TIMER.set(Some(ffi::schedule(HOLD_TIMEOUT_SECS, release_hold)));
+    }
+    covered
+}
+
+/// Ends the hold of the keys and posts them, in order. The probe calls it once the state is
+/// restored, and the timer when that takes too long.
+fn release_hold() {
+    let keys = HOLD.with(|h| {
+        let mut h = h.borrow_mut();
+        if !h.is_active() {
+            return Vec::new();
+        }
+        h.release(Reason::Restore);
+        let keys = h.take();
+        h.stop();
+        keys
+    });
+    if let Some(timer) = HOLD_TIMER.take() {
+        timer.cancel();
+    }
+    for key in keys {
+        if let Err(e) = ffi::post_key_event(key.code, key.flags, key.down) {
+            eprintln!("imetap: {e:#}");
+        }
+    }
 }
 
 /// Watches the mode of Mingkuai, which changes inside Mingkuai (for example with Shift) without any
@@ -266,9 +455,23 @@ pub fn note_activity() {
     }
 }
 
+/// The focused window of the frontmost application changed, when windows keep their own state.
+fn window_changed() {
+    let fast = hold_for_restore();
+    schedule_probe_in(if fast {
+        FAST_DEBOUNCE_SECS
+    } else {
+        DEBOUNCE_SECS
+    });
+}
+
 /// Feeds a change of the frontmost application to the reminder, then reads the state.
 fn focus_changed() {
     hooks::focus_changed();
+    if PER_WINDOW.get() {
+        ffi::watch_focused_window(ffi::frontmost_pid() as u32, window_changed);
+    }
+    let fast = hold_for_restore();
     let due = REMINDER.with(|r| {
         r.borrow_mut()
             .as_mut()
@@ -277,12 +480,21 @@ fn focus_changed() {
     if due {
         remind();
     } else {
-        schedule_probe();
+        schedule_probe_in(if fast {
+            FAST_DEBOUNCE_SECS
+        } else {
+            DEBOUNCE_SECS
+        });
     }
 }
 
 /// Debounces a burst of focus / input-source notifications into one probe.
 fn schedule_probe() {
+    schedule_probe_in(DEBOUNCE_SECS);
+}
+
+/// Like `schedule_probe`, after `secs` seconds.
+fn schedule_probe_in(secs: f64) {
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else {
             return;
@@ -291,7 +503,7 @@ fn schedule_probe() {
         if let Some(old) = state.probe_timer.take() {
             old.cancel();
         }
-        state.probe_timer = Some(ffi::schedule(DEBOUNCE_SECS, probe_timer_fired));
+        state.probe_timer = Some(ffi::schedule(secs, probe_timer_fired));
     });
 }
 

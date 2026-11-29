@@ -7,7 +7,10 @@
 
 #![allow(non_snake_case, non_upper_case_globals, non_camel_case_types)]
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
+use std::io;
 use std::mem;
 use std::ptr::{self, NonNull};
 
@@ -43,6 +46,7 @@ type CGEventTapCallBack =
 type CFRunLoopTimerCallBack = extern "C" fn(CFRunLoopTimerRef, *mut c_void);
 type CFNotificationCallback =
     extern "C" fn(*const c_void, *mut c_void, CFStringRef, *const c_void, *const c_void);
+type AXObserverCallback = extern "C" fn(CFTypeRef, CFTypeRef, CFStringRef, *mut c_void);
 
 const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 
@@ -105,6 +109,18 @@ unsafe extern "C" {
         parameter: CFTypeRef,
         result: *mut CFTypeRef,
     ) -> i32;
+    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+    fn AXObserverCreate(pid: i32, callback: AXObserverCallback, observer: *mut CFTypeRef) -> i32;
+    fn AXObserverAddNotification(
+        observer: CFTypeRef,
+        element: CFTypeRef,
+        notification: CFStringRef,
+        refcon: *mut c_void,
+    ) -> i32;
+    fn AXObserverGetRunLoopSource(observer: CFTypeRef) -> CFRunLoopSourceRef;
+    fn CFHash(cf: CFTypeRef) -> usize;
+    fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn kill(pid: i32, signal: i32) -> i32;
     fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
 
@@ -139,6 +155,7 @@ unsafe extern "C" {
         work: extern "C" fn(*mut c_void),
     );
     fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
+    fn CFRunLoopRemoveSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
     fn CFRunLoopAddTimer(rl: CFRunLoopRef, timer: CFRunLoopTimerRef, mode: CFStringRef);
     fn CFRunLoopTimerCreate(
         allocator: *const c_void,
@@ -570,20 +587,34 @@ impl EventTap {
 /// event taps, so this process's own tap never sees them, and they reach the frontmost app even
 /// while the main thread is busy.
 pub fn post_key(keycode: u16, flags: u64) -> Result<()> {
-    for down in [true, false] {
-        // SAFETY: creates a keyboard event without a source. It is released below.
-        let event = unsafe { CGEventCreateKeyboardEvent(ptr::null(), keycode, down) };
-        if event.is_null() {
-            bail!("cannot create a key event");
-        }
-        // SAFETY: `event` is the live event created above, posted once and then released.
-        unsafe {
-            CGEventSetFlags(event, flags);
-            CGEventPost(ANNOTATED_SESSION_TAP, event);
-            CFRelease(event as CFTypeRef);
-        }
+    post_key_event(keycode, flags, true)?;
+    post_key_event(keycode, flags, false)
+}
+
+/// Posts one key press (`down`) or release with the given modifier flags, like `post_key`.
+pub fn post_key_event(keycode: u16, flags: u64, down: bool) -> Result<()> {
+    // SAFETY: creates a keyboard event without a source. It is released below.
+    let event = unsafe { CGEventCreateKeyboardEvent(ptr::null(), keycode, down) };
+    if event.is_null() {
+        bail!("cannot create a key event");
+    }
+    // SAFETY: `event` is the live event created above, posted once and then released.
+    unsafe {
+        CGEventSetFlags(event, flags);
+        CGEventPost(ANNOTATED_SESSION_TAP, event);
+        CFRelease(event as CFTypeRef);
     }
     Ok(())
+}
+
+/// `kCGEventSourceStateHIDSystemState`: the state of the keyboard itself.
+const HID_SYSTEM_STATE: i32 = 1;
+
+/// Whether Shift, Control, Option or Command is held down on the keyboard.
+pub fn modifiers_down() -> bool {
+    // SAFETY: a plain query of the keyboard state.
+    let flags = unsafe { CGEventSourceFlagsState(HID_SYSTEM_STATE) };
+    flags & (FLAG_SHIFT | FLAG_CONTROL | FLAG_ALT | FLAG_COMMAND) != 0
 }
 
 /// Whether secure input is on, which an app turns on while a password field has focus.
@@ -756,6 +787,123 @@ pub fn on_app_activation(handler: fn()) {
     mem::forget(observer);
 }
 
+// ---- windows and processes ---------------------------------------------------------------------
+
+/// `kAXErrorInvalidUIElement`: the element is gone.
+const AX_ERROR_INVALID_ELEMENT: i32 = -25202;
+/// `errno` when a process exists but may not be signalled.
+const EPERM: i32 = 1;
+
+thread_local! {
+    /// The windows `focused_window` has named, by id, so that `window_open` can ask about them.
+    static WINDOWS: RefCell<HashMap<u64, Owned>> = RefCell::new(HashMap::new());
+    /// The observer of the frontmost application's focused window, and that application's
+    /// element.
+    static WINDOW_OBSERVER: RefCell<Option<(Owned, Owned)>> = const { RefCell::new(None) };
+}
+
+/// An id of the focused window of the application `pid`, 0 when it has none or does not answer.
+/// The same window gives the same id: it is the hash of its Accessibility element, which equal
+/// elements share.
+pub fn focused_window(pid: u32) -> u64 {
+    // SAFETY: creates an element for the application, released by `Owned`.
+    let app = Owned(unsafe { AXUIElementCreateApplication(pid as i32) });
+    if app.0.is_null() {
+        return 0;
+    }
+    // SAFETY: sets the timeout of requests made through this element, a local CF object.
+    unsafe { AXUIElementSetMessagingTimeout(app.0, AX_TIMEOUT_SECS) };
+    let Some(window) = ax_attribute(app.0, c"AXFocusedWindow") else {
+        return 0;
+    };
+    // SAFETY: sets the timeout of a live element, and hashes it.
+    let id = unsafe {
+        AXUIElementSetMessagingTimeout(window.0, AX_TIMEOUT_SECS);
+        CFHash(window.0) as u64
+    }
+    .max(1);
+    WINDOWS.with(|w| w.borrow_mut().insert(id, window));
+    id
+}
+
+/// Whether the window `focused_window` gave `id` for is still open. A window that does not answer
+/// counts as open.
+pub fn window_open(id: u64) -> bool {
+    WINDOWS.with(|w| {
+        let mut windows = w.borrow_mut();
+        let Some(window) = windows.get(&id) else {
+            return false;
+        };
+        let name = Owned(cfstring(c"AXRole"));
+        let mut value: CFTypeRef = ptr::null();
+        // SAFETY: asks a live element for an attribute. The value is ours and released by `Owned`.
+        let status = unsafe { AXUIElementCopyAttributeValue(window.0, name.0, &mut value) };
+        drop(Owned(value));
+        let open = status != AX_ERROR_INVALID_ELEMENT;
+        if !open {
+            windows.remove(&id);
+        }
+        open
+    })
+}
+
+/// Whether the process `pid` still runs.
+pub fn process_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists and may be signalled.
+    let result = unsafe { kill(pid as i32, 0) };
+    result == 0 || io::Error::last_os_error().raw_os_error() == Some(EPERM)
+}
+
+extern "C" fn window_focused(_: CFTypeRef, _: CFTypeRef, _: CFStringRef, handler: *mut c_void) {
+    // SAFETY: `handler` is the `fn()` that `watch_focused_window` registered as the refcon.
+    let handler = unsafe { mem::transmute::<*mut c_void, fn()>(handler) };
+    handler();
+}
+
+/// Calls `handler` whenever the focused window of the application `pid` changes, and stops
+/// watching the application watched before. Call it from the main thread.
+pub fn watch_focused_window(pid: u32, handler: fn()) {
+    WINDOW_OBSERVER.with(|o| {
+        if let Some((observer, _)) = o.borrow_mut().take() {
+            // SAFETY: takes the source of a live observer off the main run loop before the
+            // observer is released.
+            unsafe {
+                CFRunLoopRemoveSource(
+                    CFRunLoopGetMain(),
+                    AXObserverGetRunLoopSource(observer.0),
+                    kCFRunLoopCommonModes,
+                )
+            };
+        }
+        let mut observer: CFTypeRef = ptr::null();
+        // SAFETY: creates an observer with a plain `extern "C"` callback. It is ours on success.
+        if unsafe { AXObserverCreate(pid as i32, window_focused, &mut observer) } != 0 {
+            return;
+        }
+        let observer = Owned(observer);
+        // SAFETY: creates an element for the application, released by `Owned`.
+        let app = Owned(unsafe { AXUIElementCreateApplication(pid as i32) });
+        let name = Owned(cfstring(c"AXFocusedWindowChanged"));
+        // SAFETY: registers for a notification of a live element. The refcon is a function
+        // pointer, which lives for the whole program.
+        let status =
+            unsafe { AXObserverAddNotification(observer.0, app.0, name.0, handler as *mut c_void) };
+        if status != 0 {
+            return;
+        }
+        // SAFETY: puts the source of a live observer on the main run loop. The observer is kept
+        // until the next call removes it.
+        unsafe {
+            CFRunLoopAddSource(
+                CFRunLoopGetMain(),
+                AXObserverGetRunLoopSource(observer.0),
+                kCFRunLoopCommonModes,
+            )
+        };
+        *o.borrow_mut() = Some((observer, app));
+    });
+}
+
 // ---- AppKit ------------------------------------------------------------------------------------
 
 /// The process ID of the frontmost application, or 0 when there is none.
@@ -763,6 +911,14 @@ pub fn frontmost_pid() -> u64 {
     NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .map_or(0, |app| app.processIdentifier() as u64)
+}
+
+/// The bundle id of the frontmost application, such as `com.apple.Terminal`.
+pub fn frontmost_bundle_id() -> Option<String> {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| app.bundleIdentifier())
+        .map(|id| id.to_string())
 }
 
 /// The executable name of the frontmost application, or an empty string when there is none.

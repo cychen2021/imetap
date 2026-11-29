@@ -33,6 +33,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::daemon_path::daemon_exe;
 use crate::debug;
+use crate::ime_state::Target;
 use crate::input::retype::Letters;
 use crate::state::{Ime, Snapshot};
 use crate::telemetry;
@@ -91,6 +92,24 @@ impl Engine {
             remember_chinese(ime);
         }
         Ok(())
+    }
+
+    /// Puts the input source in `target`, and Mingkuai in its mode unless it is left alone. The
+    /// other input sources have a single mode. Fails with the reason when the source or the mode is
+    /// not reached, which leaves whatever part was set.
+    pub fn apply(&self, target: Target) -> Result<()> {
+        if self.snapshot().ime != target.ime {
+            self.set(target.ime)?;
+            if self.snapshot().ime != target.ime {
+                bail!("the input source did not switch to {}", target.ime.name());
+            }
+        }
+        match (target.ime, target.chinese) {
+            (Ime::Mingkuai, Some(chinese)) if mingkuai::is_chinese()? != chinese => {
+                mingkuai::set_chinese(chinese)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Swaps between the US source and the last-used Chinese one. In Mingkuai it switches the mode

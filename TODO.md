@@ -2,7 +2,7 @@
 
 ## Test on a Mac
 
-The HUD feature work (`hud.position`, `hud.on_typing_onset`, `hud.quiet`) is built and tested on Windows only. Test each part on a Mac and fix what fails.
+The HUD feature work (`hud.position`, `hud.on_typing_onset`, `hud.quiet`) and `[ime_state]` are built and tested on Windows only. Test each part on a Mac and fix what fails.
 
 ### `hud.position = "adhere"`
 
@@ -35,3 +35,17 @@ Run `imetap config set hud.quiet true`, give two apps different input sources, a
 - [ ] The reminder waits for typing the same way.
 - [ ] Hotkeys and Ctrl double and triple taps show at once, and a waiting showing is not shown again after them.
 - [ ] With `hud.on_typing_onset` on, a waiting showing and an onset on the same letter show once.
+
+### `[ime_state]`
+
+Start `imetapd --debug` and read the `restore` lines in the debug log. Give two apps different input sources first.
+
+- [ ] `scope = "per_process"`: switching between the two apps puts each one's source back, and the HUD shows the state after the restore, once.
+- [ ] A letter typed right after Command+Tab lands in the restored source.
+- [ ] Command+Tab itself still works while a restore is pending.
+- [ ] `scope = "per_window"`: two windows of TextEdit keep their own sources, and closing one drops its record (no `restore` for it after reopening).
+- [ ] `match` by bundle id (`com.apple.TextEdit`) and by executable name both work.
+- [ ] `policy = "fixed:us"` sets US every time the app comes to the front, and a switch inside it lasts until you leave.
+- [ ] With Mingkuai enabled, `fixed:mingkuai:en` sets its mode, and a Shift toggle inside Mingkuai is remembered by `per_process`.
+- [ ] `startup = "doubao"` sets Doubao at login. With Mingkuai's server stopped, `startup = "mingkuai:ch"` retries, gives up after 10 s, and shows the HUD.
+- [ ] With "Automatically switch to a document's input source" on, `scope = "global"` keeps one source everywhere.
