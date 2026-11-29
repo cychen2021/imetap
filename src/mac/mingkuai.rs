@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::protocol::mingkuai::{
-    LENGTH_LEN, get_mode_request, parse_length, parse_mode_reply, set_mode_request, socket_path,
-    watch_mode_request,
+    Caret, LENGTH_LEN, get_caret_request, get_mode_request, parse_caret_reply, parse_length,
+    parse_mode_reply, set_mode_request, socket_path, watch_mode_request,
 };
 
 /// How long a call waits for the server. The server answers at once, so this only bounds a hung one.
@@ -83,4 +83,9 @@ pub fn is_chinese() -> Result<bool> {
 /// Puts Mingkuai into Chinese or English mode, in all applications.
 pub fn set_chinese(chinese: bool) -> Result<()> {
     parse_mode_reply(&call(&set_mode_request(chinese))?).map(|_| ())
+}
+
+/// The caret that Mingkuai's text service last reported, `None` before its first report.
+pub fn caret() -> Result<Option<Caret>> {
+    parse_caret_reply(&call(&get_caret_request())?)
 }

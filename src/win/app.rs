@@ -427,7 +427,11 @@ fn spawn_worker(
                         continue;
                     }
                     let mut tried = Vec::new();
-                    let place = engine.locate_caret(wezterm_caret, &mut tried);
+                    let place = engine.locate_caret(
+                        snapshot.ime == Ime::Mingkuai,
+                        wezterm_caret,
+                        &mut tried,
+                    );
                     if engine.foreground() != window {
                         debug::log(|| "caret skipped: the foreground window changed".to_string());
                         continue;

@@ -25,7 +25,7 @@ use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
-use crate::hud::{MINI_SCALE, wezterm};
+use crate::hud::{MINI_SCALE, ScreenRect, wezterm};
 use crate::ime_state::{FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target};
 use crate::input::hold::Reason;
 use crate::input::retype::Letters;
@@ -69,8 +69,8 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// `None` when the reminder is off. The event taps touch it, so it is kept out of `STATE`.
     pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
-    /// The number of the last showing, which a WezTerm caret lookup on its way checks.
-    static WEZTERM_ASK: Cell<u64> = const { Cell::new(0) };
+    /// The number of the last showing, which a caret lookup on its way checks.
+    static CARET_ASK: Cell<u64> = const { Cell::new(0) };
     /// The next probe shows the HUD even if nothing changed.
     static REMIND_PENDING: Cell<bool> = const { Cell::new(false) };
     /// Where a focus change may lead to a restore of the input state, set after each reading.
@@ -628,8 +628,8 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
             r.hud_shown(now_ms());
         }
     });
-    // A WezTerm lookup still on its way is for an older showing.
-    let ask = WEZTERM_ASK.with(|a| {
+    // A caret lookup still on its way is for an older showing.
+    let ask = CARET_ASK.with(|a| {
         a.set(a.get() + 1);
         a.get()
     });
@@ -637,25 +637,24 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         present(state, snapshot, None);
         return;
     }
-    let caret = ffi::focused_caret();
-    let origin = caret.and_then(|caret| tag_origin(state.mtm, caret));
+    let ax = ffi::focused_caret();
+    let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
+    // Mingkuai's own report, for the apps that tell Accessibility nothing, and then WezTerm.
+    let mingkuai = origin.is_none() && snapshot.ime == Ime::Mingkuai;
     let wezterm = (origin.is_none() && state.config.hud.wezterm_caret)
         .then(ffi::frontmost_wezterm)
         .flatten();
     debug::log(|| {
-        let source = match (origin, &wezterm) {
-            (Some(_), _) => "ax",
-            (None, Some(_)) => "wezterm",
-            (None, None) => "fallback",
-        };
         format!(
-            "caret app={} source={source} caret={caret:?} place={origin:?}",
-            ffi::frontmost_exe()
+            "caret app={} ax={ax:?} place={origin:?} next: mingkuai={mingkuai} wezterm={}",
+            ffi::frontmost_exe(),
+            wezterm.is_some()
         )
     });
-    match wezterm {
-        Some((pid, gui)) => locate_in_wezterm(snapshot, pid, gui, ask),
-        None => present(state, snapshot, origin),
+    if mingkuai || wezterm.is_some() {
+        locate_off_main(snapshot, ask, ffi::frontmost_pid(), mingkuai, wezterm);
+    } else {
+        present(state, snapshot, origin);
     }
 }
 
@@ -678,34 +677,77 @@ fn present(state: &mut State, snapshot: Snapshot, origin: Option<NSPoint>) {
     }
 }
 
-/// Asks WezTerm (`pid`, program `gui`) for its cursor on a thread of its own, since `wezterm cli`
-/// takes a tenth of a second or more, and then shows the HUD for showing number `ask`: the tag at
-/// the cursor, or the box. Nothing shows when another showing came in the meantime.
-fn locate_in_wezterm(snapshot: Snapshot, pid: u64, gui: PathBuf, ask: u64) {
+/// What the caret lookup off the main thread found.
+enum Found {
+    /// The caret that Mingkuai reported, in points from the top-left corner of the primary screen.
+    Caret(ScreenRect),
+    /// WezTerm's cursor, which the frame of its focused window places on the screen.
+    Wezterm(wezterm::Cursor),
+    Nothing,
+}
+
+/// Asks Mingkuai (when `mingkuai`) and then WezTerm (`wezterm`: its program) for the caret of the
+/// app `pid` on a thread of its own, since both talk to another process: `wezterm cli` takes a
+/// tenth of a second or more, and a hung server half a second, long enough for macOS to switch the
+/// event tap off. The main queue then shows the HUD for showing number `ask`, the tag at the caret
+/// or the box, unless another showing came in the meantime.
+fn locate_off_main(
+    snapshot: Snapshot,
+    ask: u64,
+    pid: u64,
+    mingkuai: bool,
+    wezterm: Option<(u64, PathBuf)>,
+) {
     thread::spawn(move || {
-        let cursor = wezterm::query(&gui, pid as u32);
+        let mut errors = Vec::new();
+        let reported = if mingkuai {
+            mingkuai::caret()
+                .inspect_err(|e| errors.push(format!("mingkuai: {e:#}")))
+                .ok()
+                .flatten()
+                .filter(|c| u64::from(c.pid) == pid)
+                .map(|c| c.rect)
+        } else {
+            None
+        };
+        let found = match (reported, wezterm) {
+            (Some(rect), _) => Found::Caret(rect),
+            (None, Some((_, gui))) => match wezterm::query(&gui, pid as u32) {
+                Ok(cursor) => Found::Wezterm(cursor),
+                Err(e) => {
+                    errors.push(format!("wezterm: {e:#}"));
+                    Found::Nothing
+                }
+            },
+            (None, None) => Found::Nothing,
+        };
         ffi::run_on_main(move || {
             STATE.with(|s| {
                 let Ok(mut s) = s.try_borrow_mut() else {
                     return;
                 };
                 let Some(state) = s.as_mut() else { return };
-                if WEZTERM_ASK.with(Cell::get) != ask {
+                if CARET_ASK.with(Cell::get) != ask {
                     return;
                 }
-                let caret = cursor
-                    .as_ref()
-                    .ok()
-                    .filter(|_| ffi::frontmost_pid() == pid)
-                    .and_then(|cursor| {
-                        let frame = ffi::focused_window_frame(pid)?;
-                        let scale = cursor.scale_to(f64::from(frame.width()));
-                        Some(cursor.on_screen(frame.left, frame.bottom, scale))
-                    });
+                let (source, caret) = match found {
+                    Found::Caret(rect) => ("mingkuai", Some(rect)),
+                    Found::Wezterm(cursor) => {
+                        let caret = ffi::focused_window_frame(pid).map(|frame| {
+                            let scale = cursor.scale_to(f64::from(frame.width()));
+                            cursor.on_screen(frame.left, frame.bottom, scale)
+                        });
+                        ("wezterm", caret)
+                    }
+                    Found::Nothing => ("fallback", None),
+                };
+                // The app in front changed while the lookup ran.
+                let caret = caret.filter(|_| ffi::frontmost_pid() == pid);
                 let origin = caret.and_then(|caret| tag_origin(state.mtm, caret));
                 debug::log(|| {
-                    let error = cursor.as_ref().err().map(|e| format!("{e:#}"));
-                    format!("caret wezterm caret={caret:?} place={origin:?} error={error:?}")
+                    format!(
+                        "caret source={source} caret={caret:?} place={origin:?} errors={errors:?}"
+                    )
                 });
                 present(state, snapshot, origin);
             });
