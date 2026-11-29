@@ -13,6 +13,8 @@ treeView-beta
         lib.rs
         cli.rs ## the clap CLI, hands the work to win/ or mac/
         config.rs ## reads config.toml. Unknown keys are errors
+        config/
+            edit.rs ## changes one setting of config.toml in place, for config set and unset
         state.rs ## input methods, their mode, the named HUD colours, and when the HUD shows
         debug.rs ## the debug log
         daemon_path.rs ## finds the imetapd that imetap starts
