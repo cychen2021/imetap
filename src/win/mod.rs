@@ -179,9 +179,14 @@ impl Engine {
 
     /// Toggles Chinese/English and types `letters`, the run typed in the old mode, again in the
     /// new one. From Chinese, the letters are still in the composition, so Esc cancels it. From
-    /// English, they were committed, so one Backspace each erases them. In a password field, or
-    /// when the mode cannot be told, it just toggles.
-    pub fn retype(&self, letters: &Letters) -> Result<()> {
+    /// English, they were committed, so one Backspace each erases them. When `window`, where they
+    /// were typed, is no longer in front, in a password field, or when the mode cannot be told, it
+    /// just toggles. When the toggle fails, the letters are typed again in the old mode.
+    pub fn retype(&self, letters: &Letters, window: isize) -> Result<()> {
+        if ime::foreground() != window {
+            debug::log(|| "retype skipped: the window changed".to_string());
+            return self.toggle();
+        }
         let password = self
             .tray
             .as_ref()
@@ -202,31 +207,40 @@ impl Engine {
             ime_hotkey::tap_key(VK_BACK, letters.len())?;
         }
         thread::sleep(RETYPE_STEP);
-        self.toggle()?;
+        if let Err(e) = self.toggle() {
+            // The mode stayed, so typing the letters again puts back what was there.
+            let _ = replay_letters(letters);
+            return Err(e);
+        }
         thread::sleep(RETYPE_STEP);
-        let mut keys: Vec<HeldKey> = letters
-            .as_slice()
-            .iter()
-            .flat_map(|l| {
-                [false, true].map(|up| HeldKey {
-                    vk: l.vk,
-                    scan: l.scan,
-                    extended: false,
-                    up,
-                })
-            })
-            .collect();
-        let replayed = ime_hotkey::replay(&keys);
-        // The letters are private. Zero this copy too.
-        keys.fill(HeldKey {
-            vk: 0,
-            scan: 0,
-            extended: false,
-            up: false,
-        });
-        black_box(&mut keys);
-        replayed
+        replay_letters(letters)
     }
+}
+
+/// Types the letters of a run again, and zeroes the copy it makes.
+fn replay_letters(letters: &Letters) -> Result<()> {
+    let mut keys: Vec<HeldKey> = letters
+        .as_slice()
+        .iter()
+        .flat_map(|l| {
+            [false, true].map(|up| HeldKey {
+                vk: l.vk,
+                scan: l.scan,
+                extended: false,
+                up,
+            })
+        })
+        .collect();
+    let replayed = ime_hotkey::replay(&keys);
+    // The letters are private. Zero this copy too.
+    keys.fill(HeldKey {
+        vk: 0,
+        scan: 0,
+        extended: false,
+        up: false,
+    });
+    black_box(&mut keys);
+    replayed
 }
 
 impl Default for Engine {

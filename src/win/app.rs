@@ -32,7 +32,7 @@ use super::hooks::{
 };
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
 use super::hud::Hud;
-use super::{Engine, ime_hotkey, init_com, mingkuai, tray, uia};
+use super::{Engine, ime, ime_hotkey, init_com, mingkuai, tray, uia};
 use crate::config::Config;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
@@ -84,7 +84,11 @@ enum Job {
     Set(Ime),
     Toggle,
     /// Toggle and type the letters of the run again in the new mode.
-    Retype(Box<Letters>),
+    Retype {
+        letters: Box<Letters>,
+        /// The foreground window when the double tap was handled, where the letters were typed.
+        window: isize,
+    },
     /// Just read the state.
     Probe,
     /// Read the state and whether focus is in a text field.
@@ -240,14 +244,14 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                 Job::Set(ime) => format!("set {ime:?}"),
                 Job::Toggle => "toggle".to_string(),
                 // Only the length: the letters are private.
-                Job::Retype(letters) => format!("retype {} letters", letters.len()),
+                Job::Retype { letters, .. } => format!("retype {} letters", letters.len()),
                 Job::Show => "show".to_string(),
                 Job::MingkuaiMode => "mingkuai mode".to_string(),
                 Job::Probe => "probe".to_string(),
                 Job::Check => "check".to_string(),
                 Job::Replay(keys) => format!("replay {} keys", keys.len()),
             };
-            let toggled = matches!(job, Job::Toggle | Job::Retype(_));
+            let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
             let target = match &job {
                 Job::Set(ime) => Some(*ime),
                 _ => None,
@@ -257,7 +261,7 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
             let (action, force) = match job {
                 Job::Set(ime) => (Some(engine.set(ime)), true),
                 Job::Toggle => (Some(engine.toggle()), true),
-                Job::Retype(letters) => (Some(engine.retype(&letters)), true),
+                Job::Retype { letters, window } => (Some(engine.retype(&letters, window)), true),
                 Job::Show => (None, true),
                 Job::Probe | Job::Check | Job::MingkuaiMode => (None, false),
                 Job::Replay(keys) => {
@@ -423,7 +427,10 @@ fn toggle_job() -> Job {
     if letters.is_empty() {
         Job::Toggle
     } else {
-        Job::Retype(Box::new(letters))
+        Job::Retype {
+            letters: Box::new(letters),
+            window: ime::foreground(),
+        }
     }
 }
 
