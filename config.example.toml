@@ -42,11 +42,10 @@ on_window_switch = true
 # With on_window_switch, wait until focus is in a text field before showing the HUD, so that merely
 # passing through windows does not flash it. Windows only. Where the focus cannot be told, it shows.
 wait_for_text_field = true
-# Also show the HUD on the first typing key after a pause of typing_pause_secs, or after a click, so
-# that you see the mode as you start to type. That key goes through at once. It does not show again
-# while the HUD is on screen or within 2 seconds after it went away.
+# Also show the HUD on the first typing key after a pause of typing_pause_secs, or after a click,
+# when the state differs from the one the HUD last showed. That key goes through at once.
 on_typing_onset = false
-typing_pause_secs = 5
+typing_pause_secs = 300
 # The window switch showing and the reminder wait for the next key you type in that window, and are
 # dropped when you leave the window first, so passing through windows shows nothing. Hotkeys, Ctrl
 # taps and typing onsets still show at once.

@@ -206,11 +206,7 @@ pub fn run(config: Config) -> Result<()> {
 
     let hud = Hud::new(Kind::Box)?;
     let tag = Hud::new(Kind::Tag)?;
-    let rule = HudRule::new(
-        config.hud.on_window_switch,
-        config.hud.quiet,
-        config.hud.visible_ms(),
-    );
+    let rule = HudRule::new(config.hud.on_window_switch, config.hud.quiet);
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let hwnd = create_window(instance)?;
     MAIN.with(|m| m.set(hwnd.0 as isize));
@@ -897,10 +893,7 @@ fn on_outcomes(hwnd: HWND) {
             } else if outcome.reminder {
                 Reading::Reminder
             } else if let Some(onset) = outcome.typed {
-                Reading::Typed {
-                    onset,
-                    now_ms: now_ms(),
-                }
+                Reading::Typed { onset }
             } else if wait {
                 // While the focus is outside a text field, key presses and clicks ask again.
                 WAIT_FOR_TEXT.with(|w| w.set(!outcome.text_focus));
@@ -915,7 +908,6 @@ fn on_outcomes(hwnd: HWND) {
             HUD_PENDING.with(|p| p.set(app.rule.pending()));
             debug::log(|| format!("outcome {reading:?} snapshot={snapshot:?} -> {decision:?}"));
             if decision.show && app.config.hud.enabled {
-                app.rule.shown(now_ms());
                 show_hud(app, snapshot);
                 REMINDER.with(|r| {
                     if let Some(r) = r.borrow_mut().as_mut() {

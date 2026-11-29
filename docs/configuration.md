@@ -12,7 +12,7 @@ Apps that give no caret on Windows: VS Code (and other Electron apps, unless the
 
 ## Typing onsets
 
-With `hud.on_typing_onset = true`, the HUD also shows on the first key that types a character after a pause of at least `hud.typing_pause_secs` seconds (5 by default) without a key, or after a click. A key with Ctrl, Alt, Win, Command or Option held is a shortcut and does not count, and Shift and the other modifiers alone do not end the pause. The key is never delayed or swallowed: the HUD shows alongside it. It does not show when the HUD is on screen or went away less than 2 seconds before, so a window switch followed by typing does not flash it twice. It applies to both `hud.position` values.
+With `hud.on_typing_onset = true`, the HUD also shows on the first key that types a character after a pause of at least `hud.typing_pause_secs` seconds (300 by default) without a key, or after a click, when the state differs from the one the HUD last showed. A key with Ctrl, Alt, Win, Command or Option held is a shortcut and does not count, and Shift and the other modifiers alone do not end the pause. So it catches a change that showed nothing, for example with `hud.on_window_switch = false`, and stays silent while the state is the one you last saw. The key is never delayed or swallowed: the HUD shows alongside it. It applies to both `hud.position` values.
 
 ## Quiet mode
 

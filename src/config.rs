@@ -152,7 +152,7 @@ pub struct HudConfig {
     /// On a window switch, wait until focus is in a text field before showing it (Windows only).
     pub wait_for_text_field: bool,
     /// Also show it on the first typing key after a pause of `typing_pause_secs`, or after a
-    /// click.
+    /// click, when the state differs from the one it last showed.
     pub on_typing_onset: bool,
     /// The pause for `on_typing_onset`, in seconds.
     pub typing_pause_secs: u64,
@@ -266,12 +266,6 @@ impl HudConfig {
         Fade::new(self.fade_in_ms, self.duration_ms, self.fade_out_ms)
     }
 
-    /// How long one showing is on screen, in milliseconds, from the start of the fade in to the
-    /// end of the fade out.
-    pub fn visible_ms(&self) -> u64 {
-        self.fade_in_ms + self.duration_ms + self.fade_out_ms
-    }
-
     /// What the HUD draws for a state. The background follows the mode. An input method without a
     /// mode takes its own colour for the background.
     pub fn style(&self, snapshot: Snapshot) -> HudStyle {
@@ -304,7 +298,7 @@ impl Default for HudConfig {
             on_window_switch: true,
             wait_for_text_field: true,
             on_typing_onset: false,
-            typing_pause_secs: 5,
+            typing_pause_secs: 300,
             quiet: false,
             duration_ms: 1500,
             fade_in_ms: 350,

@@ -119,11 +119,7 @@ pub fn run(config: Config) -> Result<()> {
     let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
     let hud = Hud::new(mtm, 1.0);
     let tag = Hud::new(mtm, MINI_SCALE);
-    let rule = HudRule::new(
-        config.hud.on_window_switch,
-        config.hud.quiet,
-        config.hud.visible_ms(),
-    );
+    let rule = HudRule::new(config.hud.on_window_switch, config.hud.quiet);
     // Checked when the file was loaded.
     let settings = config.ime_state(Platform::CURRENT)?;
     PER_WINDOW.set(
@@ -460,10 +456,7 @@ fn spawn_mingkuai_watcher() {
 /// Runs on the main thread after a typing key that may show the HUD: a typing onset
 /// (`hud.on_typing_onset`) when `onset`, or a key while a showing waits for one (`hud.quiet`).
 pub fn typed_key(onset: bool) {
-    probe(Reading::Typed {
-        onset,
-        now_ms: now_ms(),
-    });
+    probe(Reading::Typed { onset });
 }
 
 /// Runs on the main thread after the mode of Mingkuai changed. Shows the HUD if Mingkuai is the
@@ -632,7 +625,6 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
             r.hud_shown(now_ms());
         }
     });
-    state.rule.shown(now_ms());
     let running = state.hud.fading() || state.tag.fading();
     let config = &state.config.hud;
     match config.position {
