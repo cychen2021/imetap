@@ -14,6 +14,8 @@ On macOS the keys typed while a restore of `[ime_state]` is pending are held by 
 - [ ] Holding a key down across the switch does not leave it stuck.
 - [ ] When the restore takes too long (Mingkuai's server stopped, with `fixed:mingkuai:en`), the keys come out after 2.5 s at most.
 - [ ] Typing in an app with no restore pending is never delayed.
+- [ ] Typing in app A and switching on to app B within a fraction of a second leaves the letters in A, not in B.
+- [ ] `startup` set while Mingkuai's server is down stops retrying once another app is in front.
 
 ### `hud.position = "adhere"`
 

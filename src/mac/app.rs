@@ -75,8 +75,12 @@ thread_local! {
     static PER_WINDOW: Cell<bool> = const { Cell::new(false) };
     /// Ends a hold of the keys that was never released.
     static HOLD_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
+    /// The app whose restore holds the keys, which they were typed for.
+    static HOLD_PID: Cell<u32> = const { Cell::new(0) };
     /// How many times `ime_state.startup` has been tried.
     static STARTUP_ATTEMPT: Cell<u32> = const { Cell::new(0) };
+    /// The app in front when imetapd started, which `ime_state.startup` acts on.
+    static STARTUP_PID: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Runs the tool until the user quits from the status item menu.
@@ -330,11 +334,19 @@ fn follow_focus(state: &mut State, snapshot: Snapshot, switched: bool) -> (Snaps
     (after, error.is_some())
 }
 
-/// Sets `ime_state.startup`, and tries again a few times while it fails, since at login an input
-/// method's server may not be up yet. The state it ends in shows when it gives up.
+/// Sets `ime_state.startup` in the app in front when imetapd started, and tries again a few times
+/// while it fails, since at login an input method's server may not be up yet. It stops when
+/// another app comes to the front. The state it ends in shows when it gives up.
 fn apply_startup() {
     let attempt = STARTUP_ATTEMPT.get() + 1;
     STARTUP_ATTEMPT.set(attempt);
+    let pid = ffi::frontmost_pid() as u32;
+    if attempt == 1 {
+        STARTUP_PID.set(pid);
+    } else if STARTUP_PID.get() != pid {
+        debug::log(|| "startup dropped: another app is in front".to_string());
+        return;
+    }
     let failed = STATE.with(|s| {
         let Ok(s) = s.try_borrow() else {
             return None;
@@ -369,8 +381,11 @@ fn hold_for_restore() -> bool {
             .as_ref()
             .is_some_and(|hint| hint.covers(pid, window))
     });
+    // Keys held for the app or window before were typed there, so they go there first.
+    release_hold();
     if covered && !ffi::modifiers_down() {
         HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
+        HOLD_PID.set(pid);
         if let Some(old) = HOLD_TIMER.take() {
             old.cancel();
         }
@@ -379,9 +394,11 @@ fn hold_for_restore() -> bool {
     covered
 }
 
-/// Ends the hold of the keys and posts them, in order. The probe calls it once the state is
-/// restored, and the timer when that takes too long.
+/// Ends the hold of the keys and posts them, in order, to the app they were typed for. The probe
+/// calls it once the state is restored, the timer when that takes too long, and a focus change
+/// before it holds the keys for the next app.
 fn release_hold() {
+    let pid = HOLD_PID.replace(0);
     let keys = HOLD.with(|h| {
         let mut h = h.borrow_mut();
         if !h.is_active() {
@@ -396,7 +413,8 @@ fn release_hold() {
         timer.cancel();
     }
     for key in keys {
-        if let Err(e) = ffi::post_key_event(key.code, key.flags, key.down) {
+        let to = (pid != 0).then_some(pid);
+        if let Err(e) = ffi::post_key_event(key.code, key.flags, key.down, to) {
             eprintln!("imetap: {e:#}");
         }
     }

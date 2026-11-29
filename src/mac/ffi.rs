@@ -139,6 +139,7 @@ unsafe extern "C" {
     fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, down: bool) -> CGEventRef;
     fn CGEventSetFlags(event: CGEventRef, flags: u64);
     fn CGEventPost(tap: u32, event: CGEventRef);
+    fn CGEventPostToPid(pid: i32, event: CGEventRef);
     fn IsSecureEventInputEnabled() -> bool;
 
     fn CFMachPortCreateRunLoopSource(
@@ -587,12 +588,13 @@ impl EventTap {
 /// event taps, so this process's own tap never sees them, and they reach the frontmost app even
 /// while the main thread is busy.
 pub fn post_key(keycode: u16, flags: u64) -> Result<()> {
-    post_key_event(keycode, flags, true)?;
-    post_key_event(keycode, flags, false)
+    post_key_event(keycode, flags, true, None)?;
+    post_key_event(keycode, flags, false, None)
 }
 
-/// Posts one key press (`down`) or release with the given modifier flags, like `post_key`.
-pub fn post_key_event(keycode: u16, flags: u64, down: bool) -> Result<()> {
+/// Posts one key press (`down`) or release with the given modifier flags, like `post_key`, or to
+/// the application `to` when it is given, whether it is in front or not.
+pub fn post_key_event(keycode: u16, flags: u64, down: bool, to: Option<u32>) -> Result<()> {
     // SAFETY: creates a keyboard event without a source. It is released below.
     let event = unsafe { CGEventCreateKeyboardEvent(ptr::null(), keycode, down) };
     if event.is_null() {
@@ -601,7 +603,10 @@ pub fn post_key_event(keycode: u16, flags: u64, down: bool) -> Result<()> {
     // SAFETY: `event` is the live event created above, posted once and then released.
     unsafe {
         CGEventSetFlags(event, flags);
-        CGEventPost(ANNOTATED_SESSION_TAP, event);
+        match to {
+            Some(pid) => CGEventPostToPid(pid as i32, event),
+            None => CGEventPost(ANNOTATED_SESSION_TAP, event),
+        }
         CFRelease(event as CFTypeRef);
     }
     Ok(())
