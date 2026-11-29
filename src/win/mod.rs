@@ -112,8 +112,9 @@ impl Engine {
 
     /// Where the tag of `hud.position = "adhere"` goes for the caret of the foreground window, or
     /// `None` when no caret can be found. `tried` lists what each source gave, for the debug log.
-    pub fn locate_caret(&self, tried: &mut Vec<String>) -> Option<caret::TagPlace> {
-        caret::locate(self.tray.as_ref().map(uia::TrayReader::automation), tried)
+    pub fn locate_caret(&self, wezterm: bool, tried: &mut Vec<String>) -> Option<caret::TagPlace> {
+        let automation = self.tray.as_ref().map(uia::TrayReader::automation);
+        caret::locate(automation, wezterm, tried)
     }
 
     /// Whether `ime` is in Chinese mode, when that can be told.

@@ -31,6 +31,7 @@ Run `imetap config set hud.position adhere`, start `imetapd --debug`, and read t
 - [x] On a second screen (above, below or beside the primary one) it lands at the caret. Tested beside and above-left. No screen below was at hand.
 - [x] With no text field focused (Finder, the desktop), the box shows.
 - [x] A hung app does not stall imetap (the Accessibility request times out after 0.2 s).
+- [ ] In WezTerm, with `hud.wezterm_caret` on, the tag lands at the cursor (the `caret wezterm` line), in a split pane too, and a showing that comes during the lookup replaces it.
 
 ### `hud.on_typing_onset`
 

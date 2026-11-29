@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::io;
 use std::mem;
+use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::time::Instant;
 
@@ -349,7 +350,9 @@ pub fn ensure_accessibility(prompt: bool) -> bool {
     }
 }
 
-/// `kAXValueCGRectType` and `kAXValueCFRangeType`.
+/// `kAXValueCGPointType`, `kAXValueCGSizeType`, `kAXValueCGRectType` and `kAXValueCFRangeType`.
+const AX_VALUE_CG_POINT: u32 = 1;
+const AX_VALUE_CG_SIZE: u32 = 2;
 const AX_VALUE_CG_RECT: u32 = 3;
 const AX_VALUE_CF_RANGE: u32 = 4;
 /// How long an app may take to answer an Accessibility request for the caret, in seconds. A hung
@@ -368,6 +371,20 @@ struct CFRange {
 struct CGRect {
     x: f64,
     y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGSize {
     width: f64,
     height: f64,
 }
@@ -498,6 +515,41 @@ fn focused_caret_of(root: Owned) -> Option<ScreenRect> {
         }
     }
     None
+}
+
+/// The frame of the focused window of the app `pid`, in points from the top-left corner of the
+/// primary screen, title bar included. `None` when the app does not tell it.
+pub fn focused_window_frame(pid: u64) -> Option<ScreenRect> {
+    // SAFETY: creates an element for the application, released by `Owned`.
+    let app = Owned(unsafe { AXUIElementCreateApplication(pid as i32) });
+    if app.0.is_null() {
+        return None;
+    }
+    // SAFETY: sets the timeout of requests made through this element, a local CF object.
+    unsafe { AXUIElementSetMessagingTimeout(app.0, AX_TIMEOUT_SECS) };
+    let window = ax_attribute(app.0, c"AXFocusedWindow")?;
+    let position = ax_attribute(window.0, c"AXPosition")?;
+    let size = ax_attribute(window.0, c"AXSize")?;
+    let mut origin = CGPoint::default();
+    let mut extent = CGSize::default();
+    // SAFETY: reads a CGPoint and a CGSize out of their AXValues into locals.
+    let ok = unsafe {
+        AXValueGetValue(
+            position.0,
+            AX_VALUE_CG_POINT,
+            &mut origin as *mut CGPoint as *mut c_void,
+        ) && AXValueGetValue(
+            size.0,
+            AX_VALUE_CG_SIZE,
+            &mut extent as *mut CGSize as *mut c_void,
+        )
+    };
+    ok.then(|| ScreenRect {
+        left: origin.x.round() as i32,
+        top: origin.y.round() as i32,
+        right: (origin.x + extent.width).round() as i32,
+        bottom: (origin.y + extent.height).round() as i32,
+    })
 }
 
 /// A CFString from a Rust string. The caller owns it.
@@ -946,6 +998,23 @@ pub fn frontmost_bundle_id() -> Option<String> {
         .and_then(|app| app.bundleIdentifier())
         .map(|id| id.to_string())
 }
+
+/// The executable of the frontmost application, if it is WezTerm, with its process ID.
+pub fn frontmost_wezterm() -> Option<(u64, PathBuf)> {
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let bundle = app.bundleIdentifier()?;
+    if bundle.to_string() != WEZTERM_BUNDLE_ID {
+        return None;
+    }
+    let path = app.executableURL()?.path()?;
+    Some((
+        app.processIdentifier() as u64,
+        PathBuf::from(path.to_string()),
+    ))
+}
+
+/// The bundle id of WezTerm.
+const WEZTERM_BUNDLE_ID: &str = "com.github.wez.wezterm";
 
 /// The executable name of the frontmost application, or an empty string when there is none.
 pub fn frontmost_exe() -> String {
