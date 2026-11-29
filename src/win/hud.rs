@@ -84,6 +84,7 @@ pub struct Hud {
 }
 
 impl Hud {
+    /// Creates the hidden window of `kind`: the box or the tag.
     pub fn new(kind: Kind) -> Result<Hud> {
         let (class, proc): (PCWSTR, _) = match kind {
             Kind::Box => (w!("imetap_hud"), box_proc as WindowProc),

@@ -37,10 +37,12 @@ pub struct ScreenRect {
 }
 
 impl ScreenRect {
+    /// The width in pixels.
     pub fn width(&self) -> i32 {
         self.right - self.left
     }
 
+    /// The height in pixels.
     pub fn height(&self) -> i32 {
         self.bottom - self.top
     }
