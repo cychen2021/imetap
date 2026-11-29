@@ -1,4 +1,5 @@
-//! The HUD: a translucent, click-through panel near the bottom of the screen with keyboard focus.
+//! The HUD: a translucent, click-through panel near the bottom of the screen with keyboard focus,
+//! or the smaller tag of `hud.position = "adhere"` at the text caret. Both are a `Hud`, at a scale.
 
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -8,13 +9,13 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString, ns_string};
 
 use crate::config::HudConfig;
-use crate::hud::{Appearance, BOTTOM_MARGIN, CORNER_RADIUS, HEIGHT, STRIPE, WIDTH};
+use crate::hud::{
+    Appearance, BOTTOM_MARGIN, CARET_GAP, CORNER_RADIUS, HEIGHT, MINI_SCALE, STRIPE, ScreenRect,
+    WIDTH, place_at_caret,
+};
 use crate::state::{Color, Rgb, Snapshot};
 
-/// The HUD's sizes in points.
-const HUD_WIDTH: f64 = WIDTH as f64;
-const HUD_STRIPE: f64 = STRIPE as f64;
-const HUD_HEIGHT: f64 = HEIGHT as f64;
+/// The gap between the box and the bottom of the screen, in points.
 const HUD_BOTTOM_MARGIN: f64 = BOTTOM_MARGIN as f64;
 /// `NSStatusWindowLevel`.
 const STATUS_WINDOW_LEVEL: isize = 25;
@@ -23,6 +24,8 @@ const STATUS_WINDOW_LEVEL: isize = 25;
 pub const FADE_STEP_SECS: f64 = 1.0 / 60.0;
 
 pub struct Hud {
+    /// Points per logical pixel of the box: 1 for the box, `MINI_SCALE` for the tag.
+    scale: f64,
     panel: Retained<NSPanel>,
     glyph: Retained<NSTextField>,
     /// The stripe on the left, in the input method's colour.
@@ -36,8 +39,15 @@ pub struct Hud {
 }
 
 impl Hud {
-    pub fn new(mtm: MainThreadMarker) -> Hud {
-        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(HUD_WIDTH, HUD_HEIGHT));
+    /// The box, drawn at `scale` points per logical pixel: 1 for the box, `MINI_SCALE` for the tag.
+    /// Retina screens need nothing more, since AppKit works in points.
+    pub fn new(mtm: MainThreadMarker, scale: f64) -> Hud {
+        let (width, height, stripe_width) = (
+            WIDTH as f64 * scale,
+            HEIGHT as f64 * scale,
+            STRIPE as f64 * scale,
+        );
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height));
         let panel = {
             NSPanel::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc::<NSPanel>(),
@@ -60,30 +70,33 @@ impl Hud {
         let glyph = label(
             mtm,
             NSRect::new(
-                NSPoint::new(HUD_STRIPE, (HUD_HEIGHT - 66.0) / 2.0),
-                NSSize::new(HUD_WIDTH - HUD_STRIPE, 66.0),
+                NSPoint::new(stripe_width, (height - 66.0 * scale) / 2.0),
+                NSSize::new(width - stripe_width, 66.0 * scale),
             ),
-            52.0,
+            52.0 * scale,
             true,
             &NSColor::whiteColor(),
         );
         let stripe = NSView::new(mtm);
         stripe.setFrame(NSRect::new(
             NSPoint::new(0.0, 0.0),
-            NSSize::new(HUD_STRIPE, HUD_HEIGHT),
+            NSSize::new(stripe_width, height),
         ));
         stripe.setWantsLayer(true);
         let stripe_label = label(
             mtm,
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(HUD_STRIPE, 60.0)),
-            40.0,
+            NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(stripe_width, 60.0 * scale),
+            ),
+            40.0 * scale,
             true,
             &NSColor::blackColor(),
         );
         if let Some(view) = panel.contentView() {
             view.setWantsLayer(true);
             if let Some(layer) = view.layer() {
-                layer.setCornerRadius(CORNER_RADIUS as f64);
+                layer.setCornerRadius(CORNER_RADIUS as f64 * scale);
                 // Clip the stripe to the rounded corners.
                 layer.setMasksToBounds(true);
                 layer.setBackgroundColor(Some(&ns_color(Color::Black.fill()).CGColor()));
@@ -93,6 +106,7 @@ impl Hud {
             view.addSubview(&glyph);
         }
         Hud {
+            scale,
             panel,
             glyph,
             stripe,
@@ -102,9 +116,41 @@ impl Hud {
         }
     }
 
-    /// Shows `snapshot`. Returns true when the caller must start the chain of `step` calls, which
-    /// is when none runs yet.
-    pub fn show(&mut self, mtm: MainThreadMarker, config: &HudConfig, snapshot: Snapshot) -> bool {
+    /// Shows `snapshot` near the bottom of the screen with keyboard focus. The caller starts the
+    /// chain of `step` calls unless one runs already.
+    pub fn show(&mut self, mtm: MainThreadMarker, config: &HudConfig, snapshot: Snapshot) {
+        // The screen of the window with keyboard focus. The first (primary) screen if there is none.
+        let screen = NSScreen::mainScreen(mtm).or_else(|| NSScreen::screens(mtm).firstObject());
+        let origin = screen.map(|screen| {
+            let area = screen.visibleFrame();
+            NSPoint::new(
+                area.origin.x + (area.size.width - self.panel.frame().size.width) / 2.0,
+                area.origin.y + HUD_BOTTOM_MARGIN,
+            )
+        });
+        self.present(config, snapshot, origin);
+    }
+
+    /// Shows `snapshot` with its bottom-left corner at `origin`, in Cocoa screen coordinates.
+    pub fn show_at(&mut self, config: &HudConfig, snapshot: Snapshot, origin: NSPoint) {
+        self.present(config, snapshot, Some(origin));
+    }
+
+    /// Hides it at once, and ends its fade.
+    pub fn hide(&mut self) {
+        self.panel.orderOut(None);
+        self.level = 0.0;
+        self.run = None;
+    }
+
+    /// Whether its fade runs, which is while a chain of `step` calls is due.
+    pub fn fading(&self) -> bool {
+        self.run.is_some()
+    }
+
+    fn present(&mut self, config: &HudConfig, snapshot: Snapshot, origin: Option<NSPoint>) {
+        let scale = self.scale;
+        let (stripe_width, height) = (STRIPE as f64 * scale, HEIGHT as f64 * scale);
         let style = config.style(snapshot);
         let colors = style.colors;
         if let Some(layer) = self.panel.contentView().and_then(|view| view.layer()) {
@@ -118,29 +164,22 @@ impl Hud {
             .setStringValue(&NSString::from_str(snapshot.glyph()));
         // A one-character label is bigger than a two-character one. The field is centred on the stripe.
         let size = if style.label.chars().count() > 1 {
-            24.0
+            24.0 * scale
         } else {
-            34.0
+            34.0 * scale
         };
-        let height = size * 1.4;
+        let label_height = size * 1.4;
         self.stripe_label
             .setFont(Some(&NSFont::boldSystemFontOfSize(size)));
         self.stripe_label.setFrame(NSRect::new(
-            NSPoint::new(0.0, (HUD_HEIGHT - height) / 2.0),
-            NSSize::new(HUD_STRIPE, height),
+            NSPoint::new(0.0, (height - label_height) / 2.0),
+            NSSize::new(stripe_width, label_height),
         ));
         self.stripe_label
             .setTextColor(Some(&ns_color(colors.stripe_text)));
         self.stripe_label
             .setStringValue(&NSString::from_str(&style.label));
-        // The screen of the window with keyboard focus. The first (primary) screen if there is none.
-        let screen = NSScreen::mainScreen(mtm).or_else(|| NSScreen::screens(mtm).firstObject());
-        if let Some(screen) = screen {
-            let area = screen.visibleFrame();
-            let origin = NSPoint::new(
-                area.origin.x + (area.size.width - HUD_WIDTH) / 2.0,
-                area.origin.y + HUD_BOTTOM_MARGIN,
-            );
+        if let Some(origin) = origin {
             self.panel.setFrameOrigin(origin);
         }
         // Showing again while still visible carries on from the current brightness.
@@ -150,9 +189,7 @@ impl Hud {
         self.panel
             .setAlphaValue(config.opacity as f64 * self.level as f64);
         self.panel.orderFrontRegardless();
-        let running = self.run.is_some();
         self.run = Some(appearance);
-        !running
     }
 
     /// One step of the fade: sets the brightness. Returns true when another step is due, and false
@@ -160,9 +197,7 @@ impl Hud {
     pub fn step(&mut self, config: &HudConfig) -> bool {
         let Some(run) = self.run else { return false };
         let Some(level) = run.level() else {
-            self.panel.orderOut(None);
-            self.level = 0.0;
-            self.run = None;
+            self.hide();
             return false;
         };
         self.level = level;
@@ -170,6 +205,34 @@ impl Hud {
             .setAlphaValue(config.opacity as f64 * self.level as f64);
         true
     }
+}
+
+/// Where the tag goes for a text caret, in Cocoa screen coordinates (its bottom-left corner).
+/// `caret` is in the coordinates of Accessibility: points from the top-left corner of the primary
+/// screen, with y growing downwards. `None` when the caret is on no screen or is bogus.
+// TODO(mac-test): test on a Mac that the tag sits below and right of the caret on a second screen,
+// above or below the primary one, and near the screen edges and the Dock.
+pub fn tag_origin(mtm: MainThreadMarker, caret: ScreenRect) -> Option<NSPoint> {
+    let screens = NSScreen::screens(mtm);
+    // Cocoa measures y upwards from the bottom of the primary screen, Accessibility downwards
+    // from its top.
+    let primary_top = screens.firstObject()?.frame().size.height;
+    let flip = |rect: NSRect| ScreenRect {
+        left: rect.origin.x.round() as i32,
+        top: (primary_top - rect.origin.y - rect.size.height).round() as i32,
+        right: (rect.origin.x + rect.size.width).round() as i32,
+        bottom: (primary_top - rect.origin.y).round() as i32,
+    };
+    let area = screens
+        .iter()
+        .find(|screen| flip(screen.frame()).contains(caret.left, caret.top))
+        .map(|screen| flip(screen.visibleFrame()))?;
+    let (width, height) = (
+        (WIDTH as f64 * MINI_SCALE).round() as i32,
+        (HEIGHT as f64 * MINI_SCALE).round() as i32,
+    );
+    let (x, y) = place_at_caret(caret, area, width, height, CARET_GAP)?;
+    Some(NSPoint::new(x as f64, primary_top - (y + height) as f64))
 }
 
 fn label(

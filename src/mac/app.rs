@@ -13,13 +13,14 @@ use objc2_foundation::MainThreadMarker;
 
 use super::ffi::{self, Timer};
 use super::hooks::{self, HOTKEYS, RETYPE_ENABLED, TAP, start_event_tap};
-use super::hud::{FADE_STEP_SECS, Hud};
+use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
 use super::{
     Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
 };
-use crate::config::{self, Config};
+use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
+use crate::hud::MINI_SCALE;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
@@ -35,6 +36,8 @@ struct State {
     config: Config,
     engine: Engine,
     hud: Hud,
+    /// The tag at the caret, for `hud.position = "adhere"`.
+    tag: Hud,
     status_item: Retained<NSStatusItem>,
     /// When the HUD shows, with the last state read.
     rule: HudRule,
@@ -79,7 +82,8 @@ pub fn run(config: Config) -> Result<()> {
     }
 
     let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
-    let hud = Hud::new(mtm);
+    let hud = Hud::new(mtm, 1.0);
+    let tag = Hud::new(mtm, MINI_SCALE);
     let rule = HudRule::new(config.hud.on_window_switch);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
@@ -87,6 +91,7 @@ pub fn run(config: Config) -> Result<()> {
             config,
             engine: Engine::new(),
             hud,
+            tag,
             status_item,
             rule,
             probe_timer: None,
@@ -345,6 +350,8 @@ pub fn log_telemetry(event: Event) {
 }
 
 /// Shows the HUD, unless it is off, and starts its fade.
+// TODO(mac-test): test `hud.position = "adhere"` on a Mac: the tag shows at the caret, fades
+// like the box, never takes the focus, and the box shows when there is no caret.
 fn show_hud(state: &mut State, snapshot: Snapshot) {
     if !state.config.hud.enabled {
         return;
@@ -354,20 +361,49 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
             r.hud_shown(now_ms());
         }
     });
-    if state.hud.show(state.mtm, &state.config.hud, snapshot) {
+    let running = state.hud.fading() || state.tag.fading();
+    let config = &state.config.hud;
+    match config.position {
+        HudPosition::Default => state.hud.show(state.mtm, config, snapshot),
+        HudPosition::Adhere => {
+            let caret = ffi::focused_caret();
+            let origin = caret.and_then(|caret| tag_origin(state.mtm, caret));
+            debug::log(|| {
+                format!(
+                    "caret app={} source={} caret={caret:?} place={origin:?}",
+                    ffi::frontmost_exe(),
+                    if origin.is_some() { "ax" } else { "fallback" }
+                )
+            });
+            match origin {
+                Some(origin) => {
+                    state.hud.hide();
+                    state.tag.show_at(config, snapshot, origin);
+                }
+                None => {
+                    state.tag.hide();
+                    state.hud.show(state.mtm, config, snapshot);
+                }
+            }
+        }
+    }
+    if !running {
         ffi::schedule_once(FADE_STEP_SECS, fade_step);
     }
 }
 
 /// One step of the HUD's fade, which arms the next step until the fade is over. There is at most
-/// one chain of steps. Showing the HUD again only restarts the fade it steps.
+/// one chain of steps, for the box and the tag together. Showing the HUD again only restarts the
+/// fade it steps.
 fn fade_step() {
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else {
             return;
         };
         let Some(state) = s.as_mut() else { return };
-        if state.hud.step(&state.config.hud) {
+        let box_due = state.hud.step(&state.config.hud);
+        let tag_due = state.tag.step(&state.config.hud);
+        if box_due || tag_due {
             ffi::schedule_once(FADE_STEP_SECS, fade_step);
         }
     });

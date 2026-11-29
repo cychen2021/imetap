@@ -25,6 +25,8 @@ use objc2_foundation::{
     NSObjectProtocol, NSPoint, NSString, ns_string,
 };
 
+use crate::hud::ScreenRect;
+
 type CFTypeRef = *const c_void;
 type CFStringRef = *const c_void;
 type CFArrayRef = *const c_void;
@@ -90,6 +92,21 @@ unsafe extern "C" {
     ) -> CFTypeRef;
 
     fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> bool;
+    fn AXUIElementCreateSystemWide() -> CFTypeRef;
+    fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
+    fn AXUIElementCopyAttributeValue(
+        element: CFTypeRef,
+        attribute: CFStringRef,
+        value: *mut CFTypeRef,
+    ) -> i32;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: CFTypeRef,
+        attribute: CFStringRef,
+        parameter: CFTypeRef,
+        result: *mut CFTypeRef,
+    ) -> i32;
+    fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
+    fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
 
     fn CGEventTapCreate(
         tap: u32,
@@ -311,6 +328,139 @@ pub fn ensure_accessibility(prompt: bool) -> bool {
         }
         trusted
     }
+}
+
+/// `kAXValueCGRectType` and `kAXValueCFRangeType`.
+const AX_VALUE_CG_RECT: u32 = 3;
+const AX_VALUE_CF_RANGE: u32 = 4;
+/// How long an app may take to answer an Accessibility request for the caret, in seconds. A hung
+/// app must not stall the main run loop.
+const AX_TIMEOUT_SECS: f32 = 0.2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CFRange {
+    location: CFIndex,
+    length: CFIndex,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// A CF object that is released when it drops. Null for a failed call.
+struct Owned(CFTypeRef);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the object came from a Create or Copy call, so this reference is ours.
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+/// The value of an attribute of an Accessibility element, or `None` when it has none.
+fn ax_attribute(element: CFTypeRef, name: &CStr) -> Option<Owned> {
+    let name = Owned(cfstring(name));
+    let mut value: CFTypeRef = ptr::null();
+    // SAFETY: `element` is a live AXUIElement and `name` a CFString. The value is ours on success.
+    let status = unsafe { AXUIElementCopyAttributeValue(element, name.0, &mut value) };
+    (status == 0 && !value.is_null()).then_some(Owned(value))
+}
+
+/// The screen bounds of a range of the text of `element`, as Accessibility reports them.
+fn ax_bounds(element: CFTypeRef, range: CFRange) -> Option<CGRect> {
+    let name = Owned(cfstring(c"AXBoundsForRange"));
+    // SAFETY: wraps a local CFRange in an AXValue, asks the element for its bounds, and reads the
+    // CGRect out of the AXValue it returns. Both values are released by `Owned`.
+    unsafe {
+        let parameter = Owned(AXValueCreate(
+            AX_VALUE_CF_RANGE,
+            &range as *const CFRange as *const c_void,
+        ));
+        if parameter.0.is_null() {
+            return None;
+        }
+        let mut value: CFTypeRef = ptr::null();
+        let status =
+            AXUIElementCopyParameterizedAttributeValue(element, name.0, parameter.0, &mut value);
+        if status != 0 || value.is_null() {
+            return None;
+        }
+        let value = Owned(value);
+        let mut rect = CGRect::default();
+        AXValueGetValue(
+            value.0,
+            AX_VALUE_CG_RECT,
+            &mut rect as *mut CGRect as *mut c_void,
+        )
+        .then_some(rect)
+    }
+}
+
+/// The text caret of the focused element, from its selected text range and
+/// `kAXBoundsForRangeParameterizedAttribute`, in points from the top-left corner of the primary
+/// screen. A bare caret often has bounds with no height, so the character before it stands in and
+/// the caret is its right edge. `None` when the focused element has no text or does not answer.
+// TODO(mac-test): test on a Mac which apps give a caret (TextEdit, Safari, Chrome, Firefox, VS Code,
+// Terminal, Word), and that a hung app does not stall the main run loop.
+pub fn focused_caret() -> Option<ScreenRect> {
+    // SAFETY: the system-wide element is ours and released by `Owned`.
+    let system = Owned(unsafe { AXUIElementCreateSystemWide() });
+    if system.0.is_null() {
+        return None;
+    }
+    // SAFETY: sets the timeout of requests made through this element, a local CF object.
+    unsafe { AXUIElementSetMessagingTimeout(system.0, AX_TIMEOUT_SECS) };
+    let focused = ax_attribute(system.0, c"AXFocusedUIElement")?;
+    let range_value = ax_attribute(focused.0, c"AXSelectedTextRange")?;
+    let mut range = CFRange::default();
+    // SAFETY: reads a CFRange out of the AXValue into a local.
+    let ok = unsafe {
+        AXValueGetValue(
+            range_value.0,
+            AX_VALUE_CF_RANGE,
+            &mut range as *mut CFRange as *mut c_void,
+        )
+    };
+    if !ok {
+        return None;
+    }
+    let to_rect = |r: CGRect| ScreenRect {
+        left: r.x.round() as i32,
+        top: r.y.round() as i32,
+        right: (r.x + r.width).round() as i32,
+        bottom: (r.y + r.height).round() as i32,
+    };
+    // The end of the selection, where typing goes on.
+    let end = CFRange {
+        location: range.location + range.length,
+        length: 0,
+    };
+    if let Some(rect) = ax_bounds(focused.0, end).filter(|r| r.height > 0.0) {
+        return Some(to_rect(rect));
+    }
+    if end.location > 0 {
+        let before = CFRange {
+            location: end.location - 1,
+            length: 1,
+        };
+        if let Some(rect) = ax_bounds(focused.0, before).filter(|r| r.height > 0.0) {
+            let right = rect.x + rect.width;
+            return Some(to_rect(CGRect {
+                x: right,
+                width: 1.0,
+                ..rect
+            }));
+        }
+    }
+    None
 }
 
 /// A CFString from a Rust string. The caller owns it.
