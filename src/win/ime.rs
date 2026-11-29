@@ -1,13 +1,16 @@
 //! Switching and identifying input methods through the Text Services Framework.
 
 use anyhow::{Result, bail};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM, STILL_ACTIVE, WPARAM,
+};
 use windows::Win32::Globalization::{
     GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SNATIVELANGUAGENAME,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
 use windows::Win32::UI::TextServices::{
@@ -16,7 +19,9 @@ use windows::Win32::UI::TextServices::{
     TF_PROFILETYPE_INPUTPROCESSOR,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, PostMessageW,
+    SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    WM_INPUTLANGCHANGEREQUEST,
 };
 use windows::core::{GUID, PCWSTR, PWSTR};
 
@@ -162,6 +167,56 @@ fn request_layout(hkl: isize) -> Result<()> {
 pub fn foreground() -> isize {
     // SAFETY: querying the foreground window has no preconditions.
     unsafe { GetForegroundWindow().0 as isize }
+}
+
+/// The id of the process that owns `window`, 0 when it is gone.
+pub fn window_pid(window: isize) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: querying the owner of a window handle, into a local. A stale handle gives 0.
+    unsafe { GetWindowThreadProcessId(HWND(window as *mut _), Some(&mut pid)) };
+    pid
+}
+
+/// Whether `window` is still a window.
+pub fn is_window(window: isize) -> bool {
+    // SAFETY: IsWindow accepts any value and tells whether it is a window handle.
+    unsafe { IsWindow(Some(HWND(window as *mut _))).as_bool() }
+}
+
+/// Whether the process `pid` still runs. A process that cannot be opened for another reason than
+/// not existing counts as running.
+pub fn process_alive(pid: u32) -> bool {
+    // SAFETY: opens the process for a limited query, reads its exit code into a local and closes
+    // the handle.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return GetLastError() != ERROR_INVALID_PARAMETER;
+        };
+        let mut code = 0u32;
+        let read = GetExitCodeProcess(process, &mut code);
+        let _ = CloseHandle(process);
+        read.is_err() || code == STILL_ACTIVE.0 as u32
+    }
+}
+
+/// Whether "Let me use a different input method for each app window" is on in the Windows
+/// settings. `None` when it cannot be read.
+pub fn per_window_input() -> Option<bool> {
+    /// `SPI_GETTHREADLOCALINPUTSETTINGS`.
+    const GET_THREAD_LOCAL_INPUT: SYSTEM_PARAMETERS_INFO_ACTION =
+        SYSTEM_PARAMETERS_INFO_ACTION(0x104E);
+    let mut on = 0i32;
+    // SAFETY: the action writes a BOOL into `on`, which outlives the call.
+    unsafe {
+        SystemParametersInfoW(
+            GET_THREAD_LOCAL_INPUT,
+            0,
+            Some((&mut on as *mut i32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .ok()?;
+    Some(on != 0)
 }
 
 /// The file name of the program that owns `window`, such as `chrome.exe`. Empty when it cannot be

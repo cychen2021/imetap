@@ -9,9 +9,10 @@
 use anyhow::{Result, bail};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_SPACE,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+    VIRTUAL_KEY, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+    VK_RWIN, VK_SPACE,
 };
 use windows::core::HSTRING;
 
@@ -152,6 +153,24 @@ pub fn tap_key(vk: VIRTUAL_KEY, times: usize) -> Result<()> {
         bail!("SendInput injected {sent} of {} key events", inputs.len());
     }
     Ok(())
+}
+
+/// Whether Shift, Ctrl, Alt or Win is held down, which would turn the toggle hotkey into another
+/// combination.
+pub fn modifiers_down() -> bool {
+    [
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LMENU,
+        VK_RMENU,
+        VK_LWIN,
+        VK_RWIN,
+    ]
+    .iter()
+    // SAFETY: reading the key state has no preconditions. The high bit means down.
+    .any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0)
 }
 
 /// Presses the configured IME toggle hotkey.

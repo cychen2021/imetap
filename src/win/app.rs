@@ -7,10 +7,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::process;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use windows::Win32::Foundation::{
@@ -31,17 +32,20 @@ use windows::core::{PCWSTR, w};
 
 use super::caret::TagPlace;
 use super::hooks::{
-    self, HOLD, HOLD_ENABLED, HUD_PENDING, Hooks, MAIN, REMIND_PENDING, REMINDER, RETYPE,
-    RETYPE_ENABLED, TAP, TAP_ENABLED, TELEMETRY_EVENTS, WAIT_FOR_TEXT,
+    self, FAST_READ, HOLD, HOLD_ENABLED, HUD_PENDING, Hooks, MAIN, REMIND_PENDING, REMINDER,
+    RESTORE_HINT, RESTORE_HOLD_WINDOW, RETYPE, RETYPE_ENABLED, TAP, TAP_ENABLED, TELEMETRY_EVENTS,
+    WAIT_FOR_TEXT,
 };
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
 use super::hud::{Hud, Kind};
-use super::{Engine, ime, ime_hotkey, init_com, mingkuai, tray, uia};
+use super::{Engine, SETTLE, ime, ime_hotkey, init_com, mingkuai, tray, uia};
 use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
+use crate::ime_state::{FocusKey, ImeState, Plan, Platform, Scope, Settings, Target};
 use crate::input::hold::HeldKey;
+use crate::input::hold::Reason;
 use crate::input::retype::Letters;
 use crate::input::tap::{Tap, TapDetector};
 use crate::protocol::mingkuai as mingkuai_wire;
@@ -62,8 +66,13 @@ pub const WM_TRIPLE_TAP: u32 = WM_APP + 7;
 /// The reminder wants the HUD shown.
 pub const WM_REMIND: u32 = WM_APP + 5;
 
-/// Held-back keys may be replayed: the input method has applied the switch, or the hold is over.
+/// From the worker: the double tap has been applied, so the keys it held back may be replayed.
 const WM_DRAIN: u32 = WM_APP + 8;
+/// From the worker: held-back keys were replayed, so the next ones may go.
+const WM_REPLAYED: u32 = WM_APP + 13;
+/// From the worker: the state of the foreground window `wparam` was read and restored if needed,
+/// so the keys held back for it may be replayed.
+const WM_RESTORED: u32 = WM_APP + 14;
 /// From the Mingkuai watcher thread: the mode of Mingkuai changed.
 const WM_MINGKUAI: u32 = WM_APP + 9;
 /// From the hooks: telemetry events wait in `TELEMETRY_EVENTS`.
@@ -81,13 +90,13 @@ const TIMER_TRIPLE: usize = 2;
 pub const TIMER_HOLD: usize = 3;
 /// How long focus and IME notifications are allowed to settle before the state is read.
 const DEBOUNCE_MS: u32 = 250;
-/// How long the worker waits after an action before reading the state back.
-const SETTLE: Duration = Duration::from_millis(150);
-/// How the worker waits for a switch to take effect: the number of polls, the time between them
-/// and the poll at which the request is sent once more.
-const SWITCH_STEPS: u32 = 16;
-const SWITCH_STEP: Duration = Duration::from_millis(50);
-const SWITCH_RETRY_AT: u32 = 6;
+/// The same, when focus came to a window where the input state may be restored, while the keys
+/// typed there are held.
+const FAST_DEBOUNCE_MS: u32 = 50;
+/// How often, and how far apart, the startup state is tried, since at login the taskbar or an
+/// input method's server may not be up yet.
+const STARTUP_ATTEMPTS: u32 = 10;
+const STARTUP_RETRY: Duration = Duration::from_secs(1);
 /// How long the worker waits after a toggle before releasing the held-back keys, for the input
 /// method to apply it.
 const APPLY: Duration = Duration::from_millis(50);
@@ -125,6 +134,13 @@ enum Job {
     /// Find the caret, for a showing of the tag (`hud.position = "adhere"`). The snapshot to show,
     /// and the foreground window it was read for.
     Locate(Snapshot, isize),
+    /// Set `ime_state.startup` in the window in front when imetapd started (0 until the first
+    /// attempt reads it), for the `attempt`th time.
+    Startup {
+        target: Target,
+        attempt: u32,
+        window: isize,
+    },
 }
 
 /// The answer to [`Job::Locate`]: the snapshot to show, and where the tag goes, or `None` to show
@@ -202,7 +218,22 @@ pub fn run(config: Config) -> Result<()> {
     let (jobs, rx) = channel();
     let outcomes = Arc::new(Mutex::new(VecDeque::new()));
     let located = Arc::new(Mutex::new(VecDeque::new()));
-    spawn_worker(rx, outcomes.clone(), located.clone(), hwnd.0 as isize);
+    // Checked when the file was loaded.
+    let settings = config.ime_state(Platform::CURRENT)?;
+    if settings.scope == Scope::Global && ime::per_window_input() == Some(true) {
+        let warning = "ime_state.scope = \"global\" overrides the Windows setting \"Let me use a different input method for each app window\", which is on";
+        eprintln!("imetap: {warning}");
+        debug::log(|| warning.to_string());
+    }
+    let startup = settings.startup;
+    spawn_worker(
+        rx,
+        jobs.clone(),
+        outcomes.clone(),
+        located.clone(),
+        hwnd.0 as isize,
+        settings,
+    );
     if mingkuai_wire::enabled() {
         spawn_mingkuai_watcher(hwnd.0 as isize);
     }
@@ -241,6 +272,13 @@ pub fn run(config: Config) -> Result<()> {
     // SAFETY: as above.
     RELOAD_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(RELOAD_REQUEST) }));
     update_tray(hwnd, None, true);
+    if let Some(target) = startup {
+        send(Job::Startup {
+            target,
+            attempt: 1,
+            window: 0,
+        });
+    }
     send(Job::Probe);
 
     // SAFETY: the standard message loop on the thread that owns the windows.
@@ -291,13 +329,19 @@ fn spawn_mingkuai_watcher(main: isize) {
 
 fn spawn_worker(
     rx: Receiver<Job>,
+    jobs: Sender<Job>,
     outcomes: Arc<Mutex<VecDeque<Outcome>>>,
     located: Arc<Mutex<VecDeque<Located>>>,
     main: isize,
+    settings: Settings,
 ) {
     thread::spawn(move || {
         init_com();
         let engine = Engine::new();
+        // `None` when imetap never acts on a focus change.
+        let mut ime_state = settings
+            .follows_focus()
+            .then(|| ImeState::new(settings.clone()));
         // The context of the last onset, for the error that may follow it.
         let mut last_onset: Option<(u64, Context)> = None;
         let post = |message: u32| {
@@ -319,10 +363,26 @@ fn spawn_worker(
                 Job::Replay(keys) => format!("replay {} keys", keys.len()),
                 Job::Telemetry(..) => "telemetry".to_string(),
                 Job::Locate(..) => "locate".to_string(),
+                Job::Startup {
+                    target, attempt, ..
+                } => format!("startup {target:?} #{attempt}"),
             };
             let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
-            let target = match &job {
-                Job::Set(ime) => Some(*ime),
+            let set = matches!(job, Job::Set(_));
+            // The state after it is the user's choice in that window.
+            let user_switch = matches!(
+                job,
+                Job::Set(_) | Job::Toggle | Job::Retype { .. } | Job::MingkuaiMode
+            );
+            // The window in front before the action, which a switch of the user belongs to.
+            let before = engine.foreground();
+            // The target, the attempt and the window that startup acts on.
+            let startup = match job {
+                Job::Startup {
+                    target,
+                    attempt,
+                    window,
+                } => Some((target, attempt, if window == 0 { before } else { window })),
                 _ => None,
             };
             let check = matches!(job, Job::Check);
@@ -332,8 +392,18 @@ fn spawn_worker(
                 Job::Typed { onset } => Some(onset),
                 _ => None,
             };
-            let (action, force) = match job {
-                Job::Set(ime) => (Some(engine.set(ime)), true),
+            let (action, mut force) = match job {
+                Job::Set(ime) => (Some(engine.set_and_wait(ime)), true),
+                Job::Startup { target, .. } => {
+                    // Startup acts on the window in front when imetapd started, never on one
+                    // the user moved to while it was retrying.
+                    if startup.is_some_and(|(_, _, window)| window == before) {
+                        (Some(engine.apply(target)), false)
+                    } else {
+                        debug::log(|| "startup dropped: another window is in front".to_string());
+                        (None, false)
+                    }
+                }
                 Job::Toggle => (Some(engine.toggle()), true),
                 Job::Retype { letters, window } => (Some(engine.retype(&letters, window)), true),
                 Job::Show => (None, true),
@@ -348,7 +418,7 @@ fn spawn_worker(
                     if let Err(e) = ime_hotkey::replay(&keys) {
                         eprintln!("imetap: {e:#}");
                     }
-                    post(WM_DRAIN);
+                    post(WM_REPLAYED);
                     continue;
                 }
                 Job::Locate(snapshot, window) => {
@@ -385,30 +455,59 @@ fn spawn_worker(
                 thread::sleep(APPLY);
                 post(WM_DRAIN);
             }
-            let error = action.and_then(Result::err).map(|e| format!("{e:#}"));
-            if let Some(target) = target {
-                // A window can take a while to follow a switch, or miss the request. Wait until the
-                // input method is the one asked for, ask again once, and only then read the state,
-                // so that the HUD shows what is in effect and not what was before. Give up when
-                // another window comes to the front, and never wait less than a plain settle, since
-                // the mode of Microsoft Pinyin shows up on the taskbar later than the switch itself.
-                let started = Instant::now();
-                let window = engine.foreground();
-                for step in 0..SWITCH_STEPS {
-                    if engine.ime() == target || engine.foreground() != window {
-                        break;
-                    }
-                    if step == SWITCH_RETRY_AT {
-                        let _ = engine.set(target);
-                    }
-                    thread::sleep(SWITCH_STEP);
-                }
-                thread::sleep(SETTLE.saturating_sub(started.elapsed()));
-            } else if force {
-                // Let the input method apply the change before reading it back.
+            let mut error = action.and_then(Result::err).map(|e| format!("{e:#}"));
+            if force && !set {
+                // Let the input method apply the change before reading it back. A switch has
+                // waited for itself.
                 thread::sleep(SETTLE);
             }
-            let snapshot = engine.snapshot();
+            if let Some((target, attempt, window)) = startup
+                && let Some(e) = &error
+            {
+                debug::log(|| format!("startup {target:?} attempt {attempt}: {e}"));
+                if attempt < STARTUP_ATTEMPTS {
+                    let jobs = jobs.clone();
+                    thread::spawn(move || {
+                        thread::sleep(STARTUP_RETRY);
+                        let attempt = attempt + 1;
+                        let _ = jobs.send(Job::Startup {
+                            target,
+                            attempt,
+                            window,
+                        });
+                    });
+                    error = None;
+                } else {
+                    // Show the state it ended in.
+                    force = true;
+                }
+            }
+            let window = engine.foreground();
+            let mut snapshot = engine.snapshot();
+            if let Some(state) = ime_state.as_mut() {
+                // A switch belongs to the window it was made in. When focus moved during it,
+                // `follow_focus` finds that window no longer in front and records nothing.
+                let read_in = if user_switch { before } else { window };
+                if let Some(restore) = follow_focus(&engine, state, read_in, snapshot, user_switch)
+                {
+                    snapshot = restore.snapshot;
+                    if let Some(e) = restore.error {
+                        force = true;
+                        error = Some(e);
+                    }
+                }
+                *RESTORE_HINT.lock().unwrap() = Some(state.hold_hint());
+                // SAFETY: posting to the main window handle, which outlives the worker.
+                unsafe {
+                    PostMessageW(
+                        Some(HWND(main as *mut _)),
+                        WM_RESTORED,
+                        WPARAM(window as usize),
+                        LPARAM(0),
+                    )
+                    .ok()
+                };
+            }
             let (text_focus, focus) = if check {
                 engine.focus_in_text_field()
             } else {
@@ -436,7 +535,7 @@ fn spawn_worker(
                 mingkuai_mode,
                 reminder,
                 typed,
-                window: engine.foreground(),
+                window,
                 text_focus,
                 error,
             };
@@ -444,6 +543,69 @@ fn spawn_worker(
             post(WM_OUTCOME);
         }
     });
+}
+
+/// What a restore on a focus change ended in.
+struct Restore {
+    snapshot: Snapshot,
+    /// Why the state is not the target, to show the HUD and log it.
+    error: Option<String>,
+}
+
+/// Hands a reading of the foreground window `window` to `[ime_state]`, and restores the state it
+/// plans. `user_switch` marks the reading after a switch of the user, which is recorded, never
+/// restored over. Returns what a restore ended in, `None` when there was none.
+fn follow_focus(
+    engine: &Engine,
+    state: &mut ImeState,
+    window: isize,
+    snapshot: Snapshot,
+    user_switch: bool,
+) -> Option<Restore> {
+    let pid = ime::window_pid(window);
+    // A reading belongs to the window only if focus stayed there while it was taken. imetap's own
+    // windows (the tray menu) keep no state.
+    if pid == 0 || pid == process::id() || engine.foreground() != window {
+        return None;
+    }
+    let key = FocusKey {
+        pid,
+        window: window as u64,
+        exe: ime::window_exe(window),
+        bundle: None,
+    };
+    if user_switch {
+        state.switched(&key, snapshot);
+        return None;
+    }
+    state.prune(|pid, window| match window {
+        None => ime::process_alive(pid),
+        Some(w) => ime::is_window(w as isize) && ime::window_pid(w as isize) == pid,
+    });
+    let Plan::Apply(target) = state.reading(&key, snapshot) else {
+        return None;
+    };
+    let applied = engine.apply(target);
+    thread::sleep(SETTLE);
+    let after = engine.snapshot();
+    let error = match applied {
+        Err(e) => Some(format!("cannot restore {target:?} in {}: {e:#}", key.exe)),
+        Ok(()) if !target.holds(after) => Some(format!(
+            "restored {target:?} in {} but the state is {after:?}",
+            key.exe
+        )),
+        Ok(()) => None,
+    };
+    debug::log(|| {
+        format!(
+            "restore {target:?} exe={} from={snapshot:?} to={after:?} error={error:?}",
+            key.exe
+        )
+    });
+    Some(Restore {
+        snapshot: after,
+        error,
+    })
 }
 
 /// Appends the line of a telemetry event. An onset gets the context read now, and an error the
@@ -654,8 +816,12 @@ fn create_window(instance: HINSTANCE) -> Result<HWND> {
 }
 
 /// Replays what was held back, or, when nothing is left, ends the hold. Called again after every
-/// replay, so keys typed meanwhile also stay in order.
+/// replay, so keys typed meanwhile also stay in order. Waits while a double tap or a restore still
+/// holds the keys.
 fn drain(hwnd: HWND) {
+    if HOLD.with(|h| h.borrow().waits()) {
+        return;
+    }
     let held = HOLD.with(|h| h.borrow_mut().take());
     if held.is_empty() {
         HOLD.with(|h| h.borrow_mut().stop());
@@ -853,14 +1019,32 @@ unsafe extern "system" fn window_proc(
         WM_TRIPLE_TAP => {
             send(Job::Show);
             // Nothing is switched, so the held-back keys can go right away.
+            HOLD.with(|h| h.borrow_mut().release(Reason::Tap));
             drain(hwnd);
             LRESULT(0)
         }
         WM_DRAIN => {
+            HOLD.with(|h| h.borrow_mut().release(Reason::Tap));
             drain(hwnd);
             LRESULT(0)
         }
+        WM_REPLAYED => {
+            drain(hwnd);
+            LRESULT(0)
+        }
+        WM_RESTORED => {
+            // Only the reading of the window whose restore holds the keys releases them.
+            let window = wparam.0 as isize;
+            if RESTORE_HOLD_WINDOW.with(Cell::get) == window {
+                RESTORE_HOLD_WINDOW.with(|w| w.set(0));
+                HOLD.with(|h| h.borrow_mut().release(Reason::Restore));
+                drain(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_HOLD => {
+            RESTORE_HOLD_WINDOW.with(|w| w.set(0));
+            HOLD.with(|h| h.borrow_mut().release_all());
             drain(hwnd);
             LRESULT(0)
         }
@@ -871,13 +1055,20 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_PASSIVE => {
+            // Keys typed in a window where the state may be restored are held, so read it soon.
+            let wait = if FAST_READ.with(Cell::get) {
+                FAST_DEBOUNCE_MS
+            } else {
+                DEBOUNCE_MS
+            };
             // SAFETY: restarts the debounce timer of this window.
-            unsafe { SetTimer(Some(hwnd), TIMER_DEBOUNCE, DEBOUNCE_MS, None) };
+            unsafe { SetTimer(Some(hwnd), TIMER_DEBOUNCE, wait, None) };
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_DEBOUNCE => {
             // SAFETY: stops the timer set above.
             unsafe { KillTimer(Some(hwnd), TIMER_DEBOUNCE).ok() };
+            FAST_READ.with(|f| f.set(false));
             // A pending reminder shows the HUD whatever the state. It waits for the debounce so that
             // it reads the window that has just come to the front.
             let remind = REMIND_PENDING.with(|p| p.replace(false));
