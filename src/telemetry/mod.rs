@@ -6,7 +6,8 @@
 //! the lines with [`file`].
 //!
 //! An onset is the first letter typed after a break: a window switch, a click, a focus move inside
-//! the window, or [`BREAK_PAUSE_MS`] without a key. Onsets are the denominator. The letters,
+//! the window, or [`BREAK_PAUSE_MS`] without a key, as `input::onset` finds them. Onsets are the
+//! denominator. The letters,
 //! Backspace and Esc presses that follow an onset form its run. Ctrl does not end the run, any
 //! other key, a click, a focus change or [`ERROR_WINDOW_MS`] without a key does. A mode error is a
 //! double tap while the run is open: the retype double tap with letters to retype, or a plain
@@ -16,6 +17,7 @@
 
 pub mod file;
 
+use crate::input::onset::{Class, OnsetDetector, Press};
 use crate::state::{Ime, Snapshot};
 
 /// A gap without a key this long, in milliseconds, is a break, so the next letter is an onset.
@@ -35,34 +37,6 @@ pub enum Key {
     Ctrl,
     /// Anything else.
     Other,
-}
-
-/// What came before an onset, by precedence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Class {
-    /// No key or mouse activity for the idle threshold.
-    AfterIdle,
-    /// Another window came to the front.
-    AfterWindowSwitch,
-    /// A click in the same window.
-    AfterClickSameWindow,
-    /// The focus moved inside the same window without a click.
-    AfterFocusSameWindow,
-    /// Only a pause of at least [`BREAK_PAUSE_MS`].
-    AfterPauseSameWindow,
-}
-
-impl Class {
-    /// The name in the log.
-    pub fn name(self) -> &'static str {
-        match self {
-            Class::AfterIdle => "after_idle",
-            Class::AfterWindowSwitch => "after_window_switch",
-            Class::AfterClickSameWindow => "after_click_same_window",
-            Class::AfterFocusSameWindow => "after_focus_same_window",
-            Class::AfterPauseSameWindow => "after_pause_same_window",
-        }
-    }
 }
 
 /// The first letter typed after a break.
@@ -129,15 +103,8 @@ struct Run {
 /// The telemetry state.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
-    idle_ms: u64,
+    breaks: OnsetDetector,
     next_id: u64,
-    last_key_at: u64,
-    last_activity_at: u64,
-    /// The longest time without activity since the last key.
-    longest_quiet: u64,
-    window_switched: bool,
-    clicked: bool,
-    focus_moved: bool,
     run: Option<Run>,
 }
 
@@ -146,26 +113,23 @@ impl Telemetry {
     /// reminder's `idle_secs`).
     pub fn new(idle_secs: u64, now: u64) -> Self {
         Self {
-            idle_ms: idle_secs * 1000,
+            breaks: OnsetDetector::new(BREAK_PAUSE_MS, idle_secs * 1000, now),
             next_id: 1,
-            last_key_at: now,
-            last_activity_at: now,
-            longest_quiet: 0,
-            window_switched: false,
-            clicked: false,
-            focus_moved: false,
             run: None,
         }
     }
 
     /// Feeds a key press. Returns the onset when it is the first letter after a break.
     pub fn key(&mut self, key: Key, now: u64) -> Option<Event> {
-        self.activity(now);
+        let press = match key {
+            Key::Letter => Press::Typing,
+            Key::Ctrl => Press::Modifier,
+            Key::Backspace | Key::Esc | Key::Other => Press::Other,
+        };
+        let found = self.breaks.key(press, now);
         if key == Key::Ctrl {
             return None;
         }
-        let gap = now.saturating_sub(self.last_key_at);
-        self.last_key_at = now;
         // A run ends after a quiet spell, even if a key follows.
         let run_open = self
             .run
@@ -176,7 +140,15 @@ impl Telemetry {
         }
         match key {
             Key::Letter => {
-                let event = self.onset(gap).map(|onset| {
+                let event = found.map(|found| {
+                    let onset = Onset {
+                        id: self.next_id,
+                        class: found.class,
+                        gap_ms: found.gap_ms,
+                        focus_changed: found.focus_changed,
+                        idle: found.idle,
+                    };
+                    self.next_id += 1;
                     self.run = Some(Run {
                         onset,
                         letters: 0,
@@ -208,25 +180,19 @@ impl Telemetry {
 
     /// Feeds mouse movement or scrolling, which only counts against idling.
     pub fn mouse(&mut self, now: u64) {
-        self.activity(now);
+        self.breaks.mouse(now);
     }
 
     /// Feeds a click, which ends the run and makes the next letter an onset.
     pub fn click(&mut self, now: u64) {
-        self.activity(now);
-        self.clicked = true;
+        self.breaks.click(now);
         self.run = None;
     }
 
     /// Feeds a focus change: another window came to the front (`window_changed`) or the focus moved
     /// inside the window. It ends the run and makes the next letter an onset.
     pub fn focus(&mut self, window_changed: bool, now: u64) {
-        self.activity(now);
-        if window_changed {
-            self.window_switched = true;
-        } else {
-            self.focus_moved = true;
-        }
+        self.breaks.focus(window_changed, now);
         self.run = None;
     }
 
@@ -248,44 +214,6 @@ impl Telemetry {
             letters: run.letters,
             onset: run.onset,
         }))
-    }
-
-    /// The onset that a letter after `gap` ms makes, if there was a break, and the start of a new
-    /// span of breaks either way.
-    fn onset(&mut self, gap: u64) -> Option<Onset> {
-        let idle = self.longest_quiet >= self.idle_ms;
-        let class = if idle {
-            Class::AfterIdle
-        } else if self.window_switched {
-            Class::AfterWindowSwitch
-        } else if self.clicked {
-            Class::AfterClickSameWindow
-        } else if self.focus_moved {
-            Class::AfterFocusSameWindow
-        } else if gap >= BREAK_PAUSE_MS {
-            Class::AfterPauseSameWindow
-        } else {
-            return None;
-        };
-        let onset = Onset {
-            id: self.next_id,
-            class,
-            gap_ms: gap,
-            focus_changed: self.window_switched || self.focus_moved,
-            idle,
-        };
-        self.next_id += 1;
-        self.window_switched = false;
-        self.clicked = false;
-        self.focus_moved = false;
-        self.longest_quiet = 0;
-        Some(onset)
-    }
-
-    fn activity(&mut self, now: u64) {
-        let quiet = now.saturating_sub(self.last_activity_at);
-        self.longest_quiet = self.longest_quiet.max(quiet);
-        self.last_activity_at = now;
     }
 }
 
