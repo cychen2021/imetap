@@ -1,6 +1,7 @@
 //! The command line `imetap`, and the entry point of the resident process `imetapd`.
 
 use std::env;
+use std::fs;
 use std::process::Command as Process;
 use std::thread::sleep;
 use std::time::Duration;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
+use crate::config::edit;
 use crate::config::{self, Config};
 use crate::daemon_path::daemon_exe;
 use crate::debug;
@@ -124,6 +126,14 @@ enum ConfigAction {
         #[arg(long)]
         gui: bool,
     },
+    /// Set one setting, for example `imetap config set tap.retype true`. The value is TOML. A word that is not TOML is a string, so `imetap config set hud.colors.chinese green` works. A running imetapd is reloaded.
+    Set {
+        /// The name of the setting, with a dot for a setting in a table.
+        key: String,
+        value: String,
+    },
+    /// Remove a setting from the file, so that it has its default. A running imetapd is reloaded.
+    Unset { key: String },
 }
 
 /// Reads the settings that every command needs: the Mingkuai support and the list of
@@ -280,6 +290,8 @@ pub fn main() -> Result<()> {
         }
         Command::Config { action } => match action {
             ConfigAction::Edit { gui } => edit_config(gui),
+            ConfigAction::Set { key, value } => set_config(&key, Some(&value)),
+            ConfigAction::Unset { key } => set_config(&key, None),
         },
     }
 }
@@ -364,6 +376,32 @@ fn edit_config(gui: bool) -> Result<()> {
         bail!("`{editor}` exited with {status}");
     }
     Ok(())
+}
+
+/// `config set` (`Some`) and `config unset` (`None`): changes one setting of the file, written
+/// first if missing, then reloads a running imetapd.
+fn set_config(key: &str, value: Option<&str>) -> Result<()> {
+    let path = config::ensure_file()?;
+    let old =
+        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let verb = if value.is_some() { "set" } else { "unset" };
+    let new = edit::set_key(&old, key, value.map(edit::parse_value))
+        .with_context(|| format!("cannot {verb} `{key}` in {}", path.display()))?;
+    if new == old {
+        match value {
+            Some(_) => println!("`{key}` already has that value"),
+            None => println!("`{key}` is not set in {}", path.display()),
+        }
+        return Ok(());
+    }
+    fs::write(&path, new).with_context(|| format!("cannot write {}", path.display()))?;
+    println!("{verb} `{key}` in {}", path.display());
+    if platform::is_running() {
+        reload()
+    } else {
+        println!("imetapd is not running: the change applies when it starts");
+        Ok(())
+    }
 }
 
 /// Fails when the config file is invalid. `imetapd` has no console, so it would otherwise quit
