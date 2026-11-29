@@ -112,8 +112,8 @@ impl Retype {
     pub fn key(&mut self, typed: Typed, now: u64) {
         match typed {
             Typed::Ctrl { down } => self.ctrl_down = down,
-            Typed::Break => self.clear(),
-            Typed::Letter(_) | Typed::Backspace if self.ctrl_down => self.clear(),
+            Typed::Break => self.end_run(),
+            Typed::Letter(_) | Typed::Backspace if self.ctrl_down => self.end_run(),
             Typed::Letter(letter) => {
                 self.check_pause(now);
                 if self.poisoned {
@@ -135,8 +135,15 @@ impl Retype {
         }
     }
 
-    /// A clearing break that is not a key: a click or a focus change.
+    /// A clearing break that is not a key: a click or a focus change. It also drops a run that a
+    /// double tap took and that waits for its toggle, since the caret may have moved and the
+    /// letters may no longer be before it.
     pub fn clear(&mut self) {
+        self.end_run();
+        self.taken = None;
+    }
+
+    fn end_run(&mut self) {
         self.run.wipe();
         self.poisoned = false;
     }
@@ -170,7 +177,7 @@ impl Retype {
         } else {
             mem::take(&mut self.run)
         };
-        self.clear();
+        self.end_run();
         run
     }
 
@@ -308,11 +315,17 @@ mod tests {
     }
 
     #[test]
-    fn a_triple_tap_drops_the_run() {
+    fn a_triple_tap_or_a_click_in_the_wait_drops_the_run() {
         let mut r = Retype::default();
         typed(&mut r, "NIHAO", 0);
         r.tap(Tap::Pending, 700);
         r.tap(Tap::Triple, 900);
+        assert!(r.take_for_toggle().is_empty());
+
+        typed(&mut r, "NIHAO", 2000);
+        r.tap(Tap::Pending, 2700);
+        r.tap(Tap::Double, 2800);
+        r.clear();
         assert!(r.take_for_toggle().is_empty());
     }
 }
