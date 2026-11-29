@@ -637,19 +637,33 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         present(state, snapshot, None);
         return;
     }
-    let caret = ffi::focused_caret();
-    let origin = caret.and_then(|caret| tag_origin(state.mtm, caret));
+    let ax = ffi::focused_caret();
+    let mut source = "ax";
+    let mut caret = ax;
+    let mut origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
+    if origin.is_none() && snapshot.ime == Ime::Mingkuai {
+        // Mingkuai's own report, for the apps that tell Accessibility nothing.
+        let pid = ffi::frontmost_pid();
+        caret = mingkuai::caret()
+            .inspect_err(|e| debug::log(|| format!("caret mingkuai: {e:#}")))
+            .ok()
+            .flatten()
+            .filter(|c| u64::from(c.pid) == pid)
+            .map(|c| c.rect);
+        origin = caret.and_then(|caret| tag_origin(state.mtm, caret));
+        source = "mingkuai";
+    }
     let wezterm = (origin.is_none() && state.config.hud.wezterm_caret)
         .then(ffi::frontmost_wezterm)
         .flatten();
     debug::log(|| {
         let source = match (origin, &wezterm) {
-            (Some(_), _) => "ax",
+            (Some(_), _) => source,
             (None, Some(_)) => "wezterm",
             (None, None) => "fallback",
         };
         format!(
-            "caret app={} source={source} caret={caret:?} place={origin:?}",
+            "caret app={} source={source} ax={ax:?} caret={caret:?} place={origin:?}",
             ffi::frontmost_exe()
         )
     });

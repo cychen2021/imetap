@@ -1,10 +1,11 @@
 //! Finds the text caret of the foreground window, for the tag of `hud.position = "adhere"`, and
 //! where the tag goes.
 //!
-//! Four sources, in order: `GetGUIThreadInfo` (Win32 edit controls and apps that move the system
+//! Five sources, in order: `GetGUIThreadInfo` (Win32 edit controls and apps that move the system
 //! caret), MSAA `OBJID_CARET` (Chromium and Firefox answer it), the selection of the UI Automation
-//! text pattern (WinUI, Word, Windows Terminal), and for WezTerm, which answers none of them,
-//! `wezterm cli` (`hud.wezterm_caret`, `hud/wezterm.rs`). The first that gives a believable caret
+//! text pattern (WinUI, Word, Windows Terminal), the caret that Mingkuai's text service reported
+//! when Mingkuai is the input method (it sees the caret of IMM32 apps too), and for WezTerm, which
+//! answers none of the system sources, `wezterm cli` (`hud.wezterm_caret`, `hud/wezterm.rs`). The first that gives a believable caret
 //! wins. All but the first talk to the app, which may be slow, so this runs on the worker.
 //!
 //! It works in physical pixels: the calling thread is made per-monitor DPI aware while it runs, so
@@ -31,13 +32,13 @@ use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetClientRect, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-    OBJID_CARET,
+    GA_ROOT, GUITHREADINFO, GetAncestor, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowThreadProcessId, OBJID_CARET,
 };
 use windows::core::Interface;
 
 use crate::hud::{CARET_GAP, HEIGHT, MINI_SCALE, ScreenRect, WIDTH, place_at_caret, wezterm};
-use crate::win::ime;
+use crate::win::{ime, mingkuai};
 
 /// Where the tag goes, in physical pixels, and the DPI of its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,10 +59,12 @@ pub fn tag_size(dpi: u32) -> (i32, i32, f32) {
 }
 
 /// Where the tag goes for the caret of the foreground window. `None` when no source gives a caret
-/// that can be believed. `wezterm` allows the `wezterm cli` source. `tried` lists what each source
-/// gave, for the debug log.
+/// that can be believed. `mingkuai` allows the Mingkuai source, for when Mingkuai is the input
+/// method, and `wezterm` the `wezterm cli` source. `tried` lists what each source gave, for the
+/// debug log.
 pub fn locate(
     uia: Option<&IUIAutomation>,
+    mingkuai: bool,
     wezterm: bool,
     tried: &mut Vec<String>,
 ) -> Option<TagPlace> {
@@ -78,6 +81,13 @@ pub fn locate(
             let caret = find();
             let place = caret.and_then(|caret| place_for(caret, source));
             tried.push(format!("{source}={caret:?}"));
+            if place.is_some() {
+                return place;
+            }
+        }
+        if mingkuai && let Some(caret) = mingkuai_caret(tried) {
+            let place = place_for(caret, "mingkuai");
+            tried.push(format!("mingkuai={caret:?}"));
             if place.is_some() {
                 return place;
             }
@@ -129,6 +139,25 @@ fn place_for(caret: ScreenRect, source: &'static str) -> Option<TagPlace> {
         let (x, y) = place_at_caret(caret, screen, area, width, height, gap)?;
         Some(TagPlace { x, y, dpi, source })
     }
+}
+
+/// The caret that Mingkuai's text service last reported, if it is in the window in front. A
+/// failed call goes into `tried`.
+fn mingkuai_caret(tried: &mut Vec<String>) -> Option<ScreenRect> {
+    let caret = mingkuai::caret()
+        .inspect_err(|e| tried.push(format!("mingkuai=Err({e:#})")))
+        .ok()??;
+    // SAFETY: reads the foreground window handle and its top-level ancestor, which may be null.
+    let window = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
+    let pid = ime::window_pid(window.0 as isize);
+    if caret.pid != pid || caret.window != window.0 as u64 {
+        tried.push(format!(
+            "mingkuai=elsewhere(pid={} window={:#x})",
+            caret.pid, caret.window
+        ));
+        return None;
+    }
+    Some(caret.rect)
 }
 
 /// The cursor of the WezTerm window in front, from `wezterm cli`. `None`, with nothing in `tried`,

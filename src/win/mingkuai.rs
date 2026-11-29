@@ -4,8 +4,8 @@ use anyhow::Result;
 
 use super::pipe::Pipe;
 use crate::protocol::mingkuai::{
-    LENGTH_LEN, get_mode_request, parse_length, parse_mode_reply, pipe_name, set_mode_request,
-    watch_mode_request,
+    Caret, LENGTH_LEN, get_caret_request, get_mode_request, parse_caret_reply, parse_length,
+    parse_mode_reply, pipe_name, set_mode_request, watch_mode_request,
 };
 
 fn open() -> Result<Pipe> {
@@ -44,4 +44,9 @@ pub fn is_chinese() -> Result<bool> {
 /// Puts Mingkuai into Chinese or English mode, in all applications.
 pub fn set_chinese(chinese: bool) -> Result<()> {
     parse_mode_reply(&call(&set_mode_request(chinese))?).map(|_| ())
+}
+
+/// The caret that Mingkuai's text service last reported, `None` before its first report.
+pub fn caret() -> Result<Option<Caret>> {
+    parse_caret_reply(&call(&get_caret_request())?)
 }
