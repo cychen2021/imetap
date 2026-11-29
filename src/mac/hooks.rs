@@ -228,9 +228,10 @@ pub fn focus_changed() {
     });
 }
 
-/// Sorts a key press for telemetry.
+/// Sorts a key press for telemetry. A letter with Command, Control or Option held is a shortcut,
+/// not typing.
 fn telemetry_key(code: i64, flags: u64) -> telemetry::Key {
-    if flags & ffi::FLAG_COMMAND != 0 {
+    if flags & (ffi::FLAG_COMMAND | ffi::FLAG_CONTROL | ffi::FLAG_ALT) != 0 {
         telemetry::Key::Other
     } else if LETTER_KEYCODES.contains(&code) {
         telemetry::Key::Letter
@@ -280,12 +281,19 @@ fn toggle_action() -> Action {
     }
 }
 
-/// Acts on a recognised tap: a double tap toggles, a triple tap shows the HUD, and a pending
-/// double tap arms the timer that waits for a third.
+/// Notes the time of a tap that ends a double tap, for telemetry, then acts on it.
 fn on_tap(tap: Tap) {
     if matches!(tap, Tap::Pending | Tap::Double) {
         LAST_TAP_AT.with(|t| t.set(now_ms()));
     }
+    act_on_tap(tap);
+}
+
+/// Acts on a recognised tap: a double tap toggles, a triple tap shows the HUD, and a pending
+/// double tap arms the timer that waits for a third. It does not note the tap's time, so when the
+/// timer that ends the wait for a third tap calls it, the double tap keeps the time of its second
+/// tap.
+fn act_on_tap(tap: Tap) {
     match tap {
         Tap::None => {}
         Tap::Pending => {
@@ -303,5 +311,5 @@ fn on_tap(tap: Tap) {
 
 fn triple_timer_fired() {
     TRIPLE_TIMER.with(|t| t.set(None));
-    on_tap(TAP.with(|t| t.borrow_mut().expire()));
+    act_on_tap(TAP.with(|t| t.borrow_mut().expire()));
 }
