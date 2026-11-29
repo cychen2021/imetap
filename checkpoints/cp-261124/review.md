@@ -76,7 +76,7 @@ Why now: a second private input method, or a request to publish Mingkuai, would 
 Options: (a) leave it, (b) turn the private input method into a general "custom input method" entry in the config (name, hotkey, pipe or socket, label), (c) move all Mingkuai code under one `mingkuai/` directory. Recommended: (a) for now, and (c) if the code grows again.
 Scope: `src/protocol/mingkuai.rs`, `src/win/mingkuai.rs`, `src/mac/mingkuai.rs`, `src/win/ime.rs`, `src/mac/mod.rs`, `src/config.rs`, `src/state.rs`, `src/cli.rs`.
 
-### Where to Look - 4: `CLAUDE.md` is the only design document (done, `docs/` exists and `CLAUDE.md` was condensed in `006b6c7`)
+### Where to Look - 4: `CLAUDE.md` is the only design document (done, see revision-where-to-look-4.md: `docs/` exists and `CLAUDE.md` was condensed in `006b6c7`)
 
 What: `CLAUDE.md` holds the whole architecture, about 60 long lines, and there is no `docs/`.
 Why now: each feature adds a paragraph, and the file is loaded in every session. The `condense-claude` skill exists for this.
