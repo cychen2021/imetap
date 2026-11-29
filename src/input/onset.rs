@@ -60,6 +60,49 @@ pub struct Break {
     pub clicked: bool,
 }
 
+/// The onsets that show the HUD (`hud.on_typing_onset`): the first typing key after a pause of
+/// at least the HUD's own pause, or after a click. A window switch alone is not one, since the HUD
+/// shows on a window switch anyway.
+#[derive(Debug, Clone)]
+pub struct HudOnset {
+    pause_ms: u64,
+    detector: OnsetDetector,
+}
+
+impl HudOnset {
+    /// A detector with a pause of `pause_secs`, which treats `now` as the last key.
+    pub fn new(pause_secs: u64, now: u64) -> Self {
+        let pause_ms = pause_secs * 1000;
+        Self {
+            pause_ms,
+            // Idling is a long pause, so it needs no threshold of its own.
+            detector: OnsetDetector::new(pause_ms, u64::MAX, now),
+        }
+    }
+
+    /// Feeds a key press. Returns true when it is an onset that shows the HUD.
+    pub fn key(&mut self, press: Press, now: u64) -> bool {
+        self.detector
+            .key(press, now)
+            .is_some_and(|found| found.clicked || found.gap_ms >= self.pause_ms)
+    }
+
+    /// Feeds mouse movement or scrolling.
+    pub fn mouse(&mut self, now: u64) {
+        self.detector.mouse(now);
+    }
+
+    /// Feeds a click.
+    pub fn click(&mut self, now: u64) {
+        self.detector.click(now);
+    }
+
+    /// Feeds a focus change. `window_changed` when another window came to the front.
+    pub fn focus(&mut self, window_changed: bool, now: u64) {
+        self.detector.focus(window_changed, now);
+    }
+}
+
 /// Finds the onsets in a stream of input events.
 #[derive(Debug, Clone)]
 pub struct OnsetDetector {
@@ -162,5 +205,32 @@ impl OnsetDetector {
         let quiet = now.saturating_sub(self.last_activity_at);
         self.longest_quiet = self.longest_quiet.max(quiet);
         self.last_activity_at = now;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: u64 = 1000;
+
+    #[test]
+    fn the_hud_shows_on_typing_after_a_pause_or_a_click_but_not_after_a_switch_alone() {
+        let mut hud = HudOnset::new(5, 0);
+        // Typing on, and a pause just under the HUD's pause.
+        assert!(hud.key(Press::Typing, 6 * S));
+        assert!(!hud.key(Press::Typing, 6100));
+        assert!(!hud.key(Press::Typing, 6100 + 5 * S - 1));
+        // Shift before the letter is no key, so it does not cut the pause short.
+        hud.key(Press::Modifier, 20 * S);
+        assert!(hud.key(Press::Typing, 20100));
+        // A click shows it at once. A window switch without a pause does not.
+        hud.click(21 * S);
+        assert!(hud.key(Press::Typing, 21100));
+        hud.focus(true, 22 * S);
+        assert!(!hud.key(Press::Typing, 22100));
+        // Another key, such as an arrow, starts the pause again.
+        hud.key(Press::Other, 30 * S);
+        assert!(!hud.key(Press::Typing, 31 * S));
     }
 }

@@ -19,11 +19,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::app::{
-    TIMER_HOLD, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY, WM_TRIPLE_TAP,
+    TIMER_HOLD, WM_ONSET, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY,
+    WM_TRIPLE_TAP,
 };
 use crate::config::Config;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::hold::{HeldKey, KeyHold};
+use crate::input::onset::{HudOnset, Press};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
 use crate::telemetry::{self, Telemetry};
@@ -40,6 +42,10 @@ const VK_LCONTROL: u32 = 0xA2;
 const VK_RCONTROL: u32 = 0xA3;
 /// Shift, Alt and Win, left and right.
 const MODIFIER_VKS: [u32; 6] = [0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C];
+/// Shift, Ctrl, Alt, Win (each both sides and either) and Caps Lock, which type nothing alone.
+const SILENT_VKS: [u32; 12] = [
+    0x10, 0x11, 0x12, 0x14, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C,
+];
 /// Ctrl, Alt and Win, which turn a letter into a shortcut.
 const SHORTCUT_VKS: [i32; 4] = [0x11, 0x12, 0x5B, 0x5C];
 
@@ -62,6 +68,8 @@ thread_local! {
     /// The letters typed since the last break, which a double tap retypes. Never logged.
     pub static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
     pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
+    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`).
+    static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
     /// `None` when telemetry is off.
     static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
     /// Telemetry events waiting for the window, which hands them to the worker.
@@ -96,7 +104,15 @@ impl Hooks {
             // Telemetry needs them too. Turned on while running, when nothing else installed them,
             // it sees input only from the next start.
             let telemetry = telemetry::file::enabled();
-            if config.tap.enabled || config.reminder.enabled || wait_for_text || telemetry {
+            let onset = config.hud.enabled && config.hud.on_typing_onset;
+            if onset {
+                let now = GetTickCount() as u64;
+                HUD_ONSET.with(|o| {
+                    *o.borrow_mut() = Some(HudOnset::new(config.hud.typing_pause_secs, now));
+                });
+            }
+            if config.tap.enabled || config.reminder.enabled || wait_for_text || telemetry || onset
+            {
                 keyboard =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance), 0).ok();
                 mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(instance), 0).ok();
@@ -205,6 +221,30 @@ fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
     }
 }
 
+/// Feeds the typing onsets of the HUD, when they are on, and asks the window to show the HUD on
+/// one.
+fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) {
+    if HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update)) {
+        post_main(WM_ONSET);
+    }
+}
+
+/// Sorts a key press for the typing onsets of the HUD. A key that types a character is typing,
+/// unless Ctrl, Alt or Win makes it a shortcut.
+fn hud_press(vk: u32) -> Press {
+    let printable = matches!(
+        vk,
+        0x20 | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2
+    );
+    if SILENT_VKS.contains(&vk) {
+        Press::Modifier
+    } else if printable && !shortcut_held() {
+        Press::Typing
+    } else {
+        Press::Other
+    }
+}
+
 /// Sorts a key press for telemetry. A letter with Ctrl, Alt or Win held is a shortcut, not typing.
 fn telemetry_key(vk: u32) -> telemetry::Key {
     match vk {
@@ -300,6 +340,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
         if !injected && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
             telemetry(|t| t.key(telemetry_key(info.vkCode), info.time as u64));
+            hud_onset(|o| o.key(hud_press(info.vkCode), info.time as u64));
         }
         if !injected && TAP_ENABLED.with(Cell::get) {
             // `time` is the event's own timestamp in ms, so a delayed hook call does not skew taps.
@@ -355,6 +396,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 t.mouse(info.time as u64);
                 None
             });
+            hud_onset(|o| {
+                o.mouse(info.time as u64);
+                false
+            });
         }
         if matches!(
             wparam.0 as u32,
@@ -375,6 +420,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             telemetry(|t| {
                 t.click(info.time as u64);
                 None
+            });
+            hud_onset(|o| {
+                o.click(info.time as u64);
+                false
             });
             post_tap(tap);
         }

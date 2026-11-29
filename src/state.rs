@@ -300,6 +300,8 @@ pub enum Reading {
     Changed { text_field: Option<bool> },
     /// Mingkuai reported a new mode.
     MingkuaiMode,
+    /// A typing onset (`hud.on_typing_onset`), at `now_ms`.
+    Onset { now_ms: u64 },
 }
 
 /// What [`HudRule::read`] decided.
@@ -319,14 +321,29 @@ pub struct HudRule {
     on_window_switch: bool,
     last: Option<Snapshot>,
     last_text: Option<Snapshot>,
+    /// How long a showing is on screen, in milliseconds.
+    visible_ms: u64,
+    /// When the HUD last showed, in milliseconds.
+    shown_at: Option<u64>,
 }
 
+/// After a showing ends, a typing onset does not show the HUD again for this many milliseconds,
+/// so that a window switch followed by typing does not flash it twice.
+pub const ONSET_QUIET_MS: u64 = 2000;
+
 impl HudRule {
-    pub fn new(on_window_switch: bool) -> HudRule {
+    /// The rule with `hud.on_window_switch`, for showings that are on screen for `visible_ms`.
+    pub fn new(on_window_switch: bool, visible_ms: u64) -> HudRule {
         HudRule {
             on_window_switch,
+            visible_ms,
             ..HudRule::default()
         }
+    }
+
+    /// Records that the HUD showed at `now_ms`.
+    pub fn shown(&mut self, now_ms: u64) {
+        self.shown_at = Some(now_ms);
     }
 
     /// The last state read, if any.
@@ -344,6 +361,8 @@ impl HudRule {
     ///   no change. Inside one, the HUD shows when the state differs from the last text field.
     /// - A new mode of Mingkuai: it shows when Mingkuai is the active input method and the state
     ///   changed.
+    /// - A typing onset: it shows, unless the HUD is on screen or went away less than
+    ///   [`ONSET_QUIET_MS`] ago.
     pub fn read(&mut self, now: Snapshot, reading: Reading) -> Decision {
         let changed = self.last != Some(now);
         let first = self.last.is_none();
@@ -365,6 +384,9 @@ impl HudRule {
                 due && self.on_window_switch
             }
             Reading::MingkuaiMode => changed && now.ime == Ime::Mingkuai,
+            Reading::Onset { now_ms } => self
+                .shown_at
+                .is_none_or(|at| now_ms >= at + self.visible_ms + ONSET_QUIET_MS),
         };
         Decision { changed, show }
     }
@@ -400,7 +422,7 @@ mod tests {
         let zh = Snapshot::new(Ime::Doubao, Some(true));
         let en = Snapshot::new(Ime::Us, None);
         let changed = Reading::Changed { text_field: None };
-        let mut rule = HudRule::new(true);
+        let mut rule = HudRule::new(true, 2000);
         // The first reading is no change worth showing, but asking always shows.
         assert_eq!(
             rule.read(zh, changed),
@@ -431,7 +453,7 @@ mod tests {
             }
         );
         // With `on_window_switch` off, only asking shows.
-        let mut rule = HudRule::new(false);
+        let mut rule = HudRule::new(false, 2000);
         rule.read(zh, changed);
         assert!(!rule.read(en, changed).show);
         assert!(rule.read(en, Reading::Asked).show);
@@ -442,6 +464,13 @@ mod tests {
         assert!(rule.read(mk_zh, Reading::MingkuaiMode).show);
         assert!(!rule.read(mk_zh, Reading::MingkuaiMode).show);
         assert!(rule.read(mk_en, Reading::MingkuaiMode).show);
+        // A typing onset shows, but not while a showing is on screen or just after it.
+        let onset = |now_ms| Reading::Onset { now_ms };
+        assert!(rule.read(en, onset(1000)).show);
+        rule.shown(10_000);
+        assert!(!rule.read(en, onset(11_000)).show);
+        assert!(!rule.read(en, onset(13_999)).show);
+        assert!(rule.read(en, onset(14_000)).show);
     }
 
     #[test]
@@ -451,7 +480,7 @@ mod tests {
         let text = |in_text_field| Reading::Changed {
             text_field: Some(in_text_field),
         };
-        let mut rule = HudRule::new(true);
+        let mut rule = HudRule::new(true, 2000);
         // The first reading in a text field only sets the baseline.
         assert!(!rule.read(zh, text(true)).show);
         // A Chinese text box, then a window without a text field, then the Chinese text box again.

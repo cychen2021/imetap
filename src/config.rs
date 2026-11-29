@@ -150,6 +150,11 @@ pub struct HudConfig {
     pub on_window_switch: bool,
     /// On a window switch, wait until focus is in a text field before showing it (Windows only).
     pub wait_for_text_field: bool,
+    /// Also show it on the first typing key after a pause of `typing_pause_secs`, or after a
+    /// click.
+    pub on_typing_onset: bool,
+    /// The pause for `on_typing_onset`, in seconds.
+    pub typing_pause_secs: u64,
     /// How long it stays fully visible, in milliseconds.
     pub duration_ms: u64,
     /// How long it takes to fade in, in milliseconds. 0 for none.
@@ -257,6 +262,12 @@ impl HudConfig {
         Fade::new(self.fade_in_ms, self.duration_ms, self.fade_out_ms)
     }
 
+    /// How long one showing is on screen, in milliseconds, from the start of the fade in to the
+    /// end of the fade out.
+    pub fn visible_ms(&self) -> u64 {
+        self.fade_in_ms + self.duration_ms + self.fade_out_ms
+    }
+
     /// What the HUD draws for a state. The background follows the mode. An input method without a
     /// mode takes its own colour for the background.
     pub fn style(&self, snapshot: Snapshot) -> HudStyle {
@@ -288,6 +299,8 @@ impl Default for HudConfig {
             enabled: true,
             on_window_switch: true,
             wait_for_text_field: true,
+            on_typing_onset: false,
+            typing_pause_secs: 5,
             duration_ms: 1500,
             fade_in_ms: 350,
             fade_out_ms: 250,
@@ -493,6 +506,9 @@ impl Config {
         }
         if self.hud.fade_in_ms > 2000 || self.hud.fade_out_ms > 2000 {
             bail!("hud.fade_in_ms and hud.fade_out_ms must be at most 2000");
+        }
+        if self.hud.typing_pause_secs == 0 {
+            bail!("hud.typing_pause_secs must be at least 1");
         }
         let labels = &self.hud.ime_labels;
         for (name, label) in [
