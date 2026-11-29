@@ -1,5 +1,9 @@
 # TODO
 
+## The tag beside the macOS input source indicator
+
+When the input source changes, macOS shows its own indicator next to the caret (a small badge with the source, such as "A" or "双"). With `hud.position = "adhere"` imetap's tag sits just below and right of the caret too, so the two overlap on screen and tell much the same thing. Work out how they should share the place: move the tag clear of the indicator, show the tag only where it adds something the indicator lacks (the Chinese/English mode of Mingkuai, a restore of `[ime_state]`), or leave the caret to the system on macOS and keep the box.
+
 ## Test on a Mac
 
 The key hold, the HUD feature work (`hud.position`, `hud.on_typing_onset`, `hud.quiet`) and `[ime_state]` are built and tested on Windows only. Test each part on a Mac and fix what fails.
