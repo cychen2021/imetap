@@ -28,6 +28,8 @@ const HOLD_TIMEOUT_MS: u32 = 1500;
 const VK_BACK: u32 = 0x08;
 const VK_LCONTROL: u32 = 0xA2;
 const VK_RCONTROL: u32 = 0xA3;
+/// Shift, Alt and Win, left and right.
+const MODIFIER_VKS: [u32; 6] = [0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C];
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_OBJECT_FOCUS: u32 = 0x8005;
@@ -132,12 +134,16 @@ fn note_activity() {
     }
 }
 
-/// Sorts a key event for the run of letters to retype. `None` for releases other than Ctrl's.
+/// Sorts a key event for the run of letters to retype. `None` for releases other than those of the
+/// modifiers.
 fn typed(vk: u32, scan: u32, message: u32) -> Option<Typed> {
     let ctrl = matches!(vk, VK_LCONTROL | VK_RCONTROL);
+    let modifier = MODIFIER_VKS.contains(&vk);
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN if ctrl => Some(Typed::Ctrl { down: true }),
         WM_KEYUP | WM_SYSKEYUP if ctrl => Some(Typed::Ctrl { down: false }),
+        WM_KEYDOWN | WM_SYSKEYDOWN if modifier => Some(Typed::Modifier { down: true }),
+        WM_KEYUP | WM_SYSKEYUP if modifier => Some(Typed::Modifier { down: false }),
         // With Alt held, a key comes as WM_SYSKEYDOWN.
         WM_SYSKEYDOWN => Some(Typed::Break),
         WM_KEYDOWN => Some(match vk {

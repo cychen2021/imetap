@@ -34,17 +34,22 @@ pub struct Letter {
     pub scan: u32,
 }
 
-/// A key press, sorted by what it means to the run. Releases are not fed, except Ctrl's.
+/// A key press, sorted by what it means to the run. Releases are not fed, except those of the
+/// modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Typed {
-    /// A letter A to Z with no modifier but maybe Ctrl.
+    /// A letter A to Z.
     Letter(Letter),
     Backspace,
     /// Ctrl went down or up. Neutral, so that the double tap keeps the run.
     Ctrl {
         down: bool,
     },
-    /// Anything else, Shift, Alt and Win included.
+    /// Shift, Alt or Win (Cmd, Option) went down or up. Going down is a break.
+    Modifier {
+        down: bool,
+    },
+    /// Anything else.
     Break,
 }
 
@@ -66,10 +71,12 @@ impl Letters {
         &self.letters[..self.len]
     }
 
+    /// The number of letters.
     pub fn len(&self) -> usize {
         self.len
     }
 
+    /// Whether there are no letters.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -100,6 +107,8 @@ pub struct Retype {
     run: Letters,
     poisoned: bool,
     ctrl_down: bool,
+    /// Shift, Alt or Win is held, so a letter is a shortcut or a capital.
+    modifier_down: bool,
     /// When the last letter or Backspace of the run was typed.
     last_at: u64,
     /// The run taken by the second tap of a double tap, kept until the toggle.
@@ -112,8 +121,16 @@ impl Retype {
     pub fn key(&mut self, typed: Typed, now: u64) {
         match typed {
             Typed::Ctrl { down } => self.ctrl_down = down,
+            Typed::Modifier { down } => {
+                self.modifier_down = down;
+                if down {
+                    self.end_run();
+                }
+            }
             Typed::Break => self.end_run(),
-            Typed::Letter(_) | Typed::Backspace if self.ctrl_down => self.end_run(),
+            Typed::Letter(_) | Typed::Backspace if self.ctrl_down || self.modifier_down => {
+                self.end_run()
+            }
             Typed::Letter(letter) => {
                 self.check_pause(now);
                 if self.poisoned {
@@ -262,13 +279,21 @@ mod tests {
     }
 
     #[test]
-    fn a_letter_with_ctrl_held_is_a_shortcut() {
+    fn a_letter_with_a_modifier_held_ends_the_run() {
         let mut r = Retype::default();
         typed(&mut r, "NI", 0);
         r.key(Typed::Ctrl { down: true }, 200);
         r.key(letter('C'), 250);
         r.key(Typed::Ctrl { down: false }, 300);
         assert_eq!(double_tap(&mut r, 400), "");
+
+        // Win+V, or Shift and a capital, then letters again.
+        r.key(Typed::Modifier { down: true }, 1000);
+        r.key(letter('V'), 1050);
+        r.key(Typed::Modifier { down: false }, 1100);
+        assert_eq!(double_tap(&mut r, 1200), "");
+        typed(&mut r, "HAO", 2000);
+        assert_eq!(double_tap(&mut r, 2400), "HAO");
     }
 
     #[test]
