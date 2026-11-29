@@ -147,6 +147,7 @@ pub fn main() -> Result<()> {
                 if platform::is_running() {
                     println!("imetapd is already running");
                 } else {
+                    check_config()?;
                     platform::start()?;
                     println!("imetapd started");
                 }
@@ -297,12 +298,19 @@ fn edit_config(gui: bool) -> Result<()> {
     Ok(())
 }
 
-/// Checks the config file and makes the running process start again with it. The new process reads
-/// the file, so the settings that other code reads at start (hooks, hotkeys, tray) all follow.
-fn reload() -> Result<()> {
+/// Fails when the config file is invalid. `imetapd` has no console, so it would otherwise quit
+/// without a word.
+fn check_config() -> Result<()> {
     if let Some(path) = config::config_path() {
         Config::load(&path)?;
     }
+    Ok(())
+}
+
+/// Checks the config file and makes the running process start again with it. The new process reads
+/// the file, so the settings that other code reads at start (hooks, hotkeys, tray) all follow.
+fn reload() -> Result<()> {
+    check_config()?;
     if !platform::stop()? {
         println!("imetapd is not running, the configuration file is fine");
         return Ok(());
