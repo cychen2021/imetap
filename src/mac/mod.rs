@@ -35,6 +35,7 @@ use crate::daemon_path::daemon_exe;
 use crate::debug;
 use crate::input::retype::Letters;
 use crate::state::{Ime, Snapshot};
+use crate::telemetry;
 use ime::{ime_of, last_chinese, remember_chinese, source_id};
 
 /// `kVK_Escape` and `kVK_Delete` (Backspace).
@@ -183,26 +184,45 @@ fn open_lock() -> Result<File> {
 /// Held for the life of the resident process. The OS releases the lock when it exits.
 static INSTANCE: OnceLock<File> = OnceLock::new();
 
-/// Takes the single-instance lock and records this process's PID, and on a second line whether it
-/// writes the debug log. Fails if another instance holds it.
+/// Takes the single-instance lock and records this process. Fails if another instance holds it.
 fn claim_pid() -> Result<()> {
-    let mut file = open_lock()?;
+    let file = open_lock()?;
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => bail!("imetap is already running"),
         Err(TryLockError::Error(e)) => return Err(e).context("cannot lock the instance file"),
     }
+    let _ = INSTANCE.set(file);
+    record_instance(telemetry::file::enabled())
+}
+
+/// Writes the lock file of this process: its PID, then on a second line whether it writes the
+/// debug log, and on a third whether telemetry is on.
+fn record_instance(telemetry: bool) -> Result<()> {
+    let mut file = INSTANCE.get().context("the instance lock is not held")?;
     file.set_len(0)?;
     file.rewind()?;
-    write!(file, "{}\n{}", process::id(), u8::from(debug::enabled()))?;
+    write!(
+        file,
+        "{}\n{}\n{}",
+        process::id(),
+        u8::from(debug::enabled()),
+        u8::from(telemetry)
+    )?;
     file.flush()?;
-    let _ = INSTANCE.set(file);
     Ok(())
 }
 
-/// What the running instance recorded: the lock is held, and the file names its PID and whether it
-/// writes the debug log (an older instance recorded the PID only).
-fn running_instance() -> Option<(u32, bool)> {
+/// What the running instance recorded in the lock file.
+struct Instance {
+    pid: u32,
+    debug: bool,
+    /// `None` from an older instance, which neither records telemetry nor handles `SIGUSR1`.
+    telemetry: Option<bool>,
+}
+
+/// What the running instance recorded, if the lock is held.
+fn running_instance() -> Option<Instance> {
     let mut file = open_lock().ok()?;
     match file.try_lock() {
         // Nobody holds it. Dropping the file releases our probe.
@@ -210,9 +230,12 @@ fn running_instance() -> Option<(u32, bool)> {
         Err(TryLockError::WouldBlock) => {
             let mut text = String::new();
             file.read_to_string(&mut text).ok()?;
-            let mut lines = text.lines();
-            let pid = lines.next()?.trim().parse().ok()?;
-            Some((pid, lines.next().map(str::trim) == Some("1")))
+            let mut lines = text.lines().map(str::trim);
+            Some(Instance {
+                pid: lines.next()?.parse().ok()?,
+                debug: lines.next() == Some("1"),
+                telemetry: lines.next().map(|line| line == "1"),
+            })
         }
         Err(TryLockError::Error(_)) => None,
     }
@@ -220,12 +243,37 @@ fn running_instance() -> Option<(u32, bool)> {
 
 /// The PID of the running instance.
 fn running_pid() -> Option<u32> {
-    running_instance().map(|(pid, _)| pid)
+    running_instance().map(|i| i.pid)
 }
 
 /// Whether the running instance writes the debug log. `None` when none runs.
 pub fn running_debug_log() -> Option<bool> {
-    running_instance().map(|(_, debug)| debug)
+    running_instance().map(|i| i.debug)
+}
+
+/// Sets (`Some`) or asks (`None`) the telemetry switch of the running instance, and returns the
+/// switch as it then is. `None` when none runs or it does not answer.
+///
+/// To set it, the caller writes the switch file first. This sends `SIGUSR1`, on which imetapd
+/// rereads the file and records the switch in the lock file, where this reads it back.
+pub fn running_telemetry(set: Option<bool>) -> Option<bool> {
+    let instance = running_instance()?;
+    // An older instance would be ended by the signal, so it is never sent one.
+    let on = instance.telemetry?;
+    let Some(want) = set else {
+        return Some(on);
+    };
+    Command::new("kill")
+        .args(["-USR1", &instance.pid.to_string()])
+        .status()
+        .ok()?;
+    for _ in 0..10 {
+        thread::sleep(Duration::from_millis(50));
+        if running_instance().and_then(|i| i.telemetry) == Some(want) {
+            return Some(want);
+        }
+    }
+    None
 }
 
 pub fn is_running() -> bool {

@@ -451,18 +451,14 @@ mod platform {
 mod platform {
     pub use crate::mac::{
         Engine, autostart_enabled, available_imes, is_running, open, run, running_debug_log,
-        set_autostart, start, stop,
+        running_telemetry, set_autostart, start, stop,
     };
 
     /// Whether `switch telemetry` works here.
-    pub const TELEMETRY_SUPPORTED: bool = false;
+    pub const TELEMETRY_SUPPORTED: bool = true;
 
     pub fn engine() -> Engine {
         Engine::new()
-    }
-
-    pub fn running_telemetry(_: Option<bool>) -> Option<bool> {
-        None
     }
 }
 

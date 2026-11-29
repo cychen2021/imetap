@@ -2,21 +2,24 @@
 //! they touch.
 //!
 //! The main tap sees keys and clicks: it feeds the Ctrl tap detector and swallows hotkeys. A
-//! listen-only tap sees mouse movement, for the reminder. Creating a tap needs the Accessibility
+//! listen-only tap sees mouse movement, for the reminder and telemetry. Creating a tap needs the Accessibility
 //! permission. Until it is granted the creation is retried every few seconds. The callbacks never
 //! borrow `app::STATE`, so they can never collide with a borrow of it.
 
 use std::cell::{Cell, RefCell};
 
-use super::app::{Action, REMINDER, act_later, note_activity};
+use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity};
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
+use crate::hud::reminder::now_ms;
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
+use crate::telemetry::{self, Telemetry};
 
 const KEYCODE_CTRL_LEFT: i64 = 59;
 const KEYCODE_CTRL_RIGHT: i64 = 62;
 const KEYCODE_DELETE: i64 = 51;
+const KEYCODE_ESCAPE: i64 = 53;
 /// The key codes of the letters A to Z on an ANSI keyboard (`kVK_ANSI_A` and so on). They name
 /// key positions, so a replay gives the same letters in any layout.
 const LETTER_KEYCODES: [i64; 26] = [
@@ -40,9 +43,14 @@ thread_local! {
     static TRAILING: Cell<Option<(u16, u64)>> = const { Cell::new(None) };
     /// The Accessibility prompt has been shown, so retries check silently.
     static PROMPTED: Cell<bool> = const { Cell::new(false) };
+    /// `None` when telemetry is off. It is fed with the wall clock of `now_ms`, since the clock
+    /// of the tap's events is not documented.
+    static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
+    /// When the last double tap, or the first tap of one, was recognised, on the clock of `now_ms`.
+    static LAST_TAP_AT: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Creates the main tap, and the listen-only one when the reminder is on.
+/// Creates the main tap, and the listen-only one when the reminder or telemetry is on.
 pub fn start_event_tap() {
     let events = [
         ffi::LEFT_MOUSE_DOWN,
@@ -61,14 +69,18 @@ pub fn start_event_tap() {
     };
     MAIN_TAP.with(|t| t.set(Some(tap)));
     tap.attach();
-    if REMINDER.with(|r| r.borrow().is_some()) {
+    if REMINDER.with(|r| r.borrow().is_some()) || telemetry_enabled() {
         start_activity_tap();
     }
 }
 
 /// A listen-only tap for mouse movement, kept apart from the main tap so that the flood of moves
-/// never waits on the hotkey logic. Keys and clicks reach the reminder through the main tap.
+/// never waits on the hotkey logic. Keys and clicks reach the reminder and telemetry through the
+/// main tap.
 fn start_activity_tap() {
+    if ACTIVITY_TAP.with(Cell::get).is_some() {
+        return;
+    }
     let events = [
         ffi::MOUSE_MOVED,
         ffi::LEFT_MOUSE_DRAGGED,
@@ -91,6 +103,10 @@ fn on_activity(event: &TapEvent) -> bool {
         }
     } else {
         note_activity();
+        telemetry(|t| {
+            t.mouse(now_ms());
+            None
+        });
     }
     true
 }
@@ -122,6 +138,9 @@ fn on_event(event: &TapEvent) -> bool {
                     r.tap(tap, now);
                     r.key(Typed::Ctrl { down }, now);
                 });
+                if down {
+                    telemetry(|t| t.key(telemetry::Key::Ctrl, now_ms()));
+                }
                 on_tap(tap);
             } else {
                 let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
@@ -129,6 +148,7 @@ fn on_event(event: &TapEvent) -> bool {
                     r.tap(tap, now);
                     r.key(Typed::Break, now);
                 });
+                telemetry(|t| t.key(telemetry::Key::Other, now_ms()));
                 on_tap(tap);
             }
         }
@@ -146,6 +166,7 @@ fn on_event(event: &TapEvent) -> bool {
             if held {
                 TRAILING.with(|t| t.set(Some((code as u16, flags))));
             }
+            telemetry(|t| t.key(telemetry_key(code, flags), now_ms()));
             on_tap(tap);
             if let Some(ime) = hit {
                 act_later(Action::Set(ime));
@@ -162,6 +183,10 @@ fn on_event(event: &TapEvent) -> bool {
             retype(|r| {
                 r.tap(tap, now);
                 r.clear();
+            });
+            telemetry(|t| {
+                t.click(now_ms());
+                None
             });
             on_tap(tap)
         }
@@ -193,15 +218,59 @@ fn retype(update: impl FnOnce(&mut Retype)) {
     }
 }
 
-/// The frontmost app changed, which ends the run of letters.
+/// The frontmost app changed, which ends the run of letters and is a break for telemetry. macOS
+/// tells of no focus change inside an app, so telemetry never sees one.
 pub fn focus_changed() {
     retype(Retype::clear);
+    telemetry(|t| {
+        t.focus(true, now_ms());
+        None
+    });
+}
+
+/// Sorts a key press for telemetry. A letter with Command, Control or Option held is a shortcut,
+/// not typing.
+fn telemetry_key(code: i64, flags: u64) -> telemetry::Key {
+    if flags & (ffi::FLAG_COMMAND | ffi::FLAG_CONTROL | ffi::FLAG_ALT) != 0 {
+        telemetry::Key::Other
+    } else if LETTER_KEYCODES.contains(&code) {
+        telemetry::Key::Letter
+    } else if code == KEYCODE_DELETE {
+        telemetry::Key::Backspace
+    } else if code == KEYCODE_ESCAPE {
+        telemetry::Key::Esc
+    } else {
+        telemetry::Key::Other
+    }
+}
+
+/// Feeds telemetry, when it is on, and logs what it reports once the tap callback returns.
+fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
+    if let Some(event) = TELEMETRY.with(|t| t.borrow_mut().as_mut().and_then(update)) {
+        ffi::run_on_main(move || log_telemetry(event));
+    }
+}
+
+/// Turns telemetry on or off. `idle_secs` is the reminder's idle threshold.
+pub fn set_telemetry(on: bool, idle_secs: u64) {
+    TELEMETRY.with(|t| *t.borrow_mut() = on.then(|| Telemetry::new(idle_secs, now_ms())));
+    // Telemetry needs the mouse, to tell an idle computer from a pause in typing.
+    if on && MAIN_TAP.with(Cell::get).is_some() {
+        start_activity_tap();
+    }
+}
+
+/// Whether telemetry is on in this process.
+fn telemetry_enabled() -> bool {
+    TELEMETRY.with(|t| t.borrow().is_some())
 }
 
 /// The action of a double tap: retype the run of letters it took, or just toggle.
 fn toggle_action() -> Action {
     let letters = RETYPE.with(|r| r.borrow_mut().take_for_toggle());
     let trailing = TRAILING.with(Cell::take);
+    let at = LAST_TAP_AT.with(Cell::get);
+    telemetry(|t| t.double_tap(!letters.is_empty(), at));
     if letters.is_empty() && trailing.is_none() {
         Action::Toggle
     } else {
@@ -212,9 +281,19 @@ fn toggle_action() -> Action {
     }
 }
 
-/// Acts on a recognised tap: a double tap toggles, a triple tap shows the HUD, and a pending
-/// double tap arms the timer that waits for a third.
+/// Notes the time of a tap that ends a double tap, for telemetry, then acts on it.
 fn on_tap(tap: Tap) {
+    if matches!(tap, Tap::Pending | Tap::Double) {
+        LAST_TAP_AT.with(|t| t.set(now_ms()));
+    }
+    act_on_tap(tap);
+}
+
+/// Acts on a recognised tap: a double tap toggles, a triple tap shows the HUD, and a pending
+/// double tap arms the timer that waits for a third. It does not note the tap's time, so when the
+/// timer that ends the wait for a third tap calls it, the double tap keeps the time of its second
+/// tap.
+fn act_on_tap(tap: Tap) {
     match tap {
         Tap::None => {}
         Tap::Pending => {
@@ -232,5 +311,5 @@ fn on_tap(tap: Tap) {
 
 fn triple_timer_fired() {
     TRIPLE_TIMER.with(|t| t.set(None));
-    on_tap(TAP.with(|t| t.borrow_mut().expire()));
+    act_on_tap(TAP.with(|t| t.borrow_mut().expire()));
 }

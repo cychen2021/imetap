@@ -14,7 +14,9 @@ use objc2_foundation::MainThreadMarker;
 use super::ffi::{self, Timer};
 use super::hooks::{self, HOTKEYS, RETYPE_ENABLED, TAP, start_event_tap};
 use super::hud::{FADE_STEP_SECS, Hud};
-use super::{Engine, claim_pid, exec_bundle, hotkeys, mingkuai, repair_autostart, tray};
+use super::{
+    Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
+};
 use crate::config::Config;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
@@ -22,6 +24,7 @@ use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
 use crate::state::{HudRule, Ime, Reading, Snapshot};
+use crate::telemetry::{self, Context, Event};
 
 /// How long input-source and focus notifications may settle before the state is read.
 const DEBOUNCE_SECS: f64 = 0.25;
@@ -35,6 +38,8 @@ struct State {
     /// When the HUD shows, with the last state read.
     rule: HudRule,
     probe_timer: Option<Timer>,
+    /// The id and context of the last telemetry onset, which its mode error is tagged with.
+    last_onset: Option<(u64, Context)>,
 }
 
 thread_local! {
@@ -53,6 +58,8 @@ pub fn run(config: Config) -> Result<()> {
     if let Err(e) = repair_autostart() {
         debug::log(|| format!("cannot repair the login item: {e:#}"));
     }
+    // Before the lock file says that this process takes `SIGUSR1`, which otherwise ends it.
+    ffi::on_signal(ffi::SIGUSR1, telemetry_signal);
     claim_pid()?;
     let mtm = MainThreadMarker::new().expect("run must be called on the main thread");
     let app = NSApplication::sharedApplication(mtm);
@@ -62,6 +69,7 @@ pub fn run(config: Config) -> Result<()> {
     let tap = TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms);
     TAP.with(|t| *t.borrow_mut() = tap);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
+    hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());
@@ -80,6 +88,7 @@ pub fn run(config: Config) -> Result<()> {
             status_item,
             rule,
             probe_timer: None,
+            last_onset: None,
         })
     });
 
@@ -265,6 +274,52 @@ fn schedule_probe() {
 fn observe_changes() {
     ffi::on_input_source_change(schedule_probe);
     ffi::on_app_activation(focus_changed);
+}
+
+/// `switch telemetry` wrote the switch file and sent `SIGUSR1`: applies the file and records the
+/// switch in the lock file, where the command reads it back.
+fn telemetry_signal() {
+    let on = telemetry::file::enabled();
+    let idle_secs = STATE.with(|s| {
+        s.try_borrow()
+            .ok()
+            .and_then(|s| s.as_ref().map(|state| state.config.reminder.idle_secs))
+    });
+    let Some(idle_secs) = idle_secs else { return };
+    hooks::set_telemetry(on, idle_secs);
+    debug::log(|| format!("telemetry {}", if on { "on" } else { "off" }));
+    if let Err(e) = record_instance(on) {
+        eprintln!("imetap: {e:#}");
+    }
+}
+
+/// Appends the line of a telemetry event. An onset gets the context read now, and an error the
+/// context of its onset.
+pub fn log_telemetry(event: Event) {
+    STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = s.as_mut() else { return };
+        let read = |state: &State| Context {
+            exe: ffi::frontmost_exe(),
+            snapshot: state.engine.snapshot(),
+        };
+        let context = match &event {
+            Event::Onset(onset) => {
+                let context = read(state);
+                state.last_onset = Some((onset.id, context.clone()));
+                context
+            }
+            Event::Error(error) => match state.last_onset.take() {
+                Some((id, context)) if id == error.onset.id => context,
+                _ => read(state),
+            },
+        };
+        if let Err(e) = telemetry::file::append(&telemetry::line(&event, &context)) {
+            eprintln!("imetap: {e:#}");
+        }
+    });
 }
 
 /// Shows the HUD, unless it is off, and starts its fade.
