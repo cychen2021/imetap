@@ -384,9 +384,17 @@ impl HudRule {
                 due && self.on_window_switch
             }
             Reading::MingkuaiMode => changed && now.ime == Ime::Mingkuai,
-            Reading::Onset { now_ms } => self
-                .shown_at
-                .is_none_or(|at| now_ms >= at + self.visible_ms + ONSET_QUIET_MS),
+            Reading::Onset { now_ms } => {
+                let due = self
+                    .shown_at
+                    .is_none_or(|at| now_ms >= at + self.visible_ms + ONSET_QUIET_MS);
+                // Typing goes into a text field, and its state now shows, so a window switch
+                // reading of the same field that is still on its way shows nothing more.
+                if due {
+                    self.last_text = Some(now);
+                }
+                due
+            }
         };
         Decision { changed, show }
     }
@@ -464,13 +472,21 @@ mod tests {
         assert!(rule.read(mk_zh, Reading::MingkuaiMode).show);
         assert!(!rule.read(mk_zh, Reading::MingkuaiMode).show);
         assert!(rule.read(mk_en, Reading::MingkuaiMode).show);
-        // A typing onset shows, but not while a showing is on screen or just after it.
+        // A typing onset shows, but not while a showing is on screen or just after it. It sets the
+        // text field baseline, so a late window switch reading of the same field shows nothing.
         let onset = |now_ms| Reading::Onset { now_ms };
         assert!(rule.read(en, onset(1000)).show);
         rule.shown(10_000);
         assert!(!rule.read(en, onset(11_000)).show);
         assert!(!rule.read(en, onset(13_999)).show);
         assert!(rule.read(en, onset(14_000)).show);
+        let mut rule = HudRule::new(true, 2000);
+        let text = Reading::Changed {
+            text_field: Some(true),
+        };
+        rule.read(zh, text);
+        assert!(rule.read(en, onset(1000)).show);
+        assert!(!rule.read(en, text).show);
     }
 
     #[test]
