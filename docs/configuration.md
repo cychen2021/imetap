@@ -10,6 +10,10 @@ With `hud.position = "adhere"`, every showing of the HUD is a small tag (72 by 3
 
 Apps that give no caret on Windows: VS Code (and other Electron apps, unless their accessibility support is on). Every other app tested (Notepad, Word, Edge, Firefox, Windows Terminal) gives one.
 
+## Typing onsets
+
+With `hud.on_typing_onset = true`, the HUD also shows on the first key that types a character after a pause of at least `hud.typing_pause_secs` seconds (5 by default) without a key, or after a click. A key with Ctrl, Alt, Win, Command or Option held is a shortcut and does not count, and Shift and the other modifiers alone do not end the pause. The key is never delayed or swallowed: the HUD shows alongside it. It does not show when the HUD is on screen or went away less than 2 seconds before, so a window switch followed by typing does not flash it twice. It applies to both `hud.position` values.
+
 ## Mingkuai
 
 Mingkuai is an input method that is deeply integrated with imetap. Its server `mingkuaid` offers the Chinese/English mode over a named pipe (Windows) or a Unix socket (macOS), so imetap reads and sets the mode directly, and follows it when it changes inside Mingkuai (which causes no system event). Mingkuai has no entry in `imes`. It is off by default: set `enabled = true` in `[mingkuai_integrate]`, which also takes `hotkey`, `color` and `label`. With it off, Mingkuai counts as an unknown input method. Run `imetap daemon reload` after changing it.

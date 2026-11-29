@@ -70,6 +70,8 @@ const WM_MINGKUAI: u32 = WM_APP + 9;
 pub const WM_TELEMETRY: u32 = WM_APP + 10;
 /// From the worker: where the tag goes for a showing, in `App::located`.
 const WM_LOCATED: u32 = WM_APP + 11;
+/// From the hooks: a typing onset that shows the HUD (`hud.on_typing_onset`).
+pub const WM_ONSET: u32 = WM_APP + 12;
 
 const TIMER_DEBOUNCE: usize = 1;
 /// Ends the wait for a third Ctrl tap.
@@ -105,6 +107,8 @@ enum Job {
     Check,
     /// Read the state and always show it.
     Show,
+    /// Read the state for a typing onset, which shows it unless the HUD showed just before.
+    Onset,
     /// The mode of Mingkuai changed inside Mingkuai. Read the state and show it if Mingkuai is the
     /// active input method.
     MingkuaiMode,
@@ -131,6 +135,8 @@ struct Outcome {
     force: bool,
     /// Mingkuai reported a new mode.
     mingkuai_mode: bool,
+    /// A typing onset.
+    onset: bool,
     /// Whether focus is in a text field. `true` when it was not asked for or cannot be told.
     text_focus: bool,
     error: Option<String>,
@@ -175,7 +181,7 @@ pub fn run(config: Config) -> Result<()> {
 
     let hud = Hud::new(Kind::Box)?;
     let tag = Hud::new(Kind::Tag)?;
-    let rule = HudRule::new(config.hud.on_window_switch);
+    let rule = HudRule::new(config.hud.on_window_switch, config.hud.visible_ms());
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let hwnd = create_window(instance)?;
     MAIN.with(|m| m.set(hwnd.0 as isize));
@@ -292,6 +298,7 @@ fn spawn_worker(
                 // Only the length: the letters are private.
                 Job::Retype { letters, .. } => format!("retype {} letters", letters.len()),
                 Job::Show => "show".to_string(),
+                Job::Onset => "onset".to_string(),
                 Job::MingkuaiMode => "mingkuai mode".to_string(),
                 Job::Probe => "probe".to_string(),
                 Job::Check => "check".to_string(),
@@ -306,12 +313,13 @@ fn spawn_worker(
             };
             let check = matches!(job, Job::Check);
             let mingkuai_mode = matches!(job, Job::MingkuaiMode);
+            let onset = matches!(job, Job::Onset);
             let (action, force) = match job {
                 Job::Set(ime) => (Some(engine.set(ime)), true),
                 Job::Toggle => (Some(engine.toggle()), true),
                 Job::Retype { letters, window } => (Some(engine.retype(&letters, window)), true),
                 Job::Show => (None, true),
-                Job::Probe | Job::Check | Job::MingkuaiMode => (None, false),
+                Job::Probe | Job::Check | Job::MingkuaiMode | Job::Onset => (None, false),
                 Job::Telemetry(event, window) => {
                     log_telemetry(&engine, &mut last_onset, event, window);
                     continue;
@@ -386,7 +394,7 @@ fn spawn_worker(
             } else {
                 (true, None)
             };
-            if force || mingkuai_mode {
+            if force || mingkuai_mode || onset {
                 debug::log(|| {
                     format!(
                         "job {label} window={} error={error:?} snapshot={snapshot:?}",
@@ -406,6 +414,7 @@ fn spawn_worker(
                 snapshot,
                 force,
                 mingkuai_mode,
+                onset,
                 text_focus,
                 error,
             };
@@ -692,6 +701,8 @@ fn on_outcomes(hwnd: HWND) {
                 Reading::Asked
             } else if outcome.mingkuai_mode {
                 Reading::MingkuaiMode
+            } else if outcome.onset {
+                Reading::Onset { now_ms: now_ms() }
             } else if wait {
                 // While the focus is outside a text field, key presses and clicks ask again.
                 WAIT_FOR_TEXT.with(|w| w.set(!outcome.text_focus));
@@ -704,6 +715,7 @@ fn on_outcomes(hwnd: HWND) {
             let decision = app.rule.read(snapshot, reading);
             debug::log(|| format!("outcome {reading:?} snapshot={snapshot:?} -> {decision:?}"));
             if decision.show && app.config.hud.enabled {
+                app.rule.shown(now_ms());
                 show_hud(app, snapshot);
                 REMINDER.with(|r| {
                     if let Some(r) = r.borrow_mut().as_mut() {
@@ -870,6 +882,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_MINGKUAI => {
             send(Job::MingkuaiMode);
+            LRESULT(0)
+        }
+        WM_ONSET => {
+            send(Job::Onset);
             LRESULT(0)
         }
         WM_TRAY => {

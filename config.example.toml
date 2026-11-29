@@ -42,6 +42,11 @@ on_window_switch = true
 # With on_window_switch, wait until focus is in a text field before showing the HUD, so that merely
 # passing through windows does not flash it. Windows only. Where the focus cannot be told, it shows.
 wait_for_text_field = true
+# Also show the HUD on the first typing key after a pause of typing_pause_secs, or after a click, so
+# that you see the mode as you start to type. That key goes through at once. It does not show again
+# while the HUD is on screen or within 2 seconds after it went away.
+on_typing_onset = false
+typing_pause_secs = 5
 # How long it stays fully visible, in milliseconds.
 duration_ms = 1500
 # How long it takes to fade in and to fade out, in milliseconds. 0 for none.

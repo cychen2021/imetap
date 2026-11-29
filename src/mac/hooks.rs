@@ -8,10 +8,11 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity};
+use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, typing_onset};
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
 use crate::hud::reminder::now_ms;
+use crate::input::onset::{HudOnset, Press};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
 use crate::telemetry::{self, Telemetry};
@@ -20,6 +21,12 @@ const KEYCODE_CTRL_LEFT: i64 = 59;
 const KEYCODE_CTRL_RIGHT: i64 = 62;
 const KEYCODE_DELETE: i64 = 51;
 const KEYCODE_ESCAPE: i64 = 53;
+const KEYCODE_RETURN: i64 = 36;
+const KEYCODE_TAB: i64 = 48;
+/// The key codes of the keypad keys that type a character (`kVK_ANSI_Keypad*`).
+const KEYPAD_KEYCODES: [i64; 16] = [
+    65, 67, 69, 75, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92,
+];
 /// The key codes of the letters A to Z on an ANSI keyboard (`kVK_ANSI_A` and so on). They name
 /// key positions, so a replay gives the same letters in any layout.
 const LETTER_KEYCODES: [i64; 26] = [
@@ -46,6 +53,9 @@ thread_local! {
     /// `None` when telemetry is off. It is fed with the wall clock of `now_ms`, since the clock
     /// of the tap's events is not documented.
     static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
+    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`). On the clock of
+    /// `now_ms`, like telemetry.
+    static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
     /// When the last double tap, or the first tap of one, was recognised, on the clock of `now_ms`.
     static LAST_TAP_AT: Cell<u64> = const { Cell::new(0) };
 }
@@ -151,6 +161,8 @@ fn on_event(event: &TapEvent) -> bool {
                 telemetry(|t| t.key(telemetry::Key::Other, now_ms()));
                 on_tap(tap);
             }
+            // Shift, Ctrl, Option, Command and Caps Lock type nothing alone.
+            hud_onset(|o| o.key(Press::Modifier, now_ms()));
         }
         ffi::KEY_DOWN => {
             let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
@@ -167,6 +179,7 @@ fn on_event(event: &TapEvent) -> bool {
                 TRAILING.with(|t| t.set(Some((code as u16, flags))));
             }
             telemetry(|t| t.key(telemetry_key(code, flags), now_ms()));
+            hud_onset(|o| o.key(hud_press(code, flags), now_ms()));
             on_tap(tap);
             if let Some(ime) = hit {
                 act_later(Action::Set(ime));
@@ -187,6 +200,10 @@ fn on_event(event: &TapEvent) -> bool {
             telemetry(|t| {
                 t.click(now_ms());
                 None
+            });
+            hud_onset(|o| {
+                o.click(now_ms());
+                false
             });
             on_tap(tap)
         }
@@ -226,6 +243,31 @@ pub fn focus_changed() {
         t.focus(true, now_ms());
         None
     });
+}
+
+/// Sorts a key press for the typing onsets of the HUD. A key that types a character is typing,
+/// unless Command, Control or Option makes it a shortcut.
+fn hud_press(code: i64, flags: u64) -> Press {
+    let printable = ((0..=50).contains(&code) && code != KEYCODE_RETURN && code != KEYCODE_TAB)
+        || KEYPAD_KEYCODES.contains(&code);
+    if printable && flags & (ffi::FLAG_COMMAND | ffi::FLAG_CONTROL | ffi::FLAG_ALT) == 0 {
+        Press::Typing
+    } else {
+        Press::Other
+    }
+}
+
+/// Feeds the typing onsets of the HUD, when they are on, and shows the HUD on one once the tap
+/// callback returns.
+fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) {
+    if HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update)) {
+        ffi::run_on_main(typing_onset);
+    }
+}
+
+/// Turns the typing onsets of the HUD on with a pause of `pause_secs`, or off with `None`.
+pub fn set_hud_onset(pause_secs: Option<u64>) {
+    HUD_ONSET.with(|o| *o.borrow_mut() = pause_secs.map(|secs| HudOnset::new(secs, now_ms())));
 }
 
 /// Sorts a key press for telemetry. A letter with Command, Control or Option held is a shortcut,

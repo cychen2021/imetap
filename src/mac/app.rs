@@ -75,6 +75,8 @@ pub fn run(config: Config) -> Result<()> {
     TAP.with(|t| *t.borrow_mut() = tap);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
     hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
+    let hud = &config.hud;
+    hooks::set_hud_onset((hud.enabled && hud.on_typing_onset).then_some(hud.typing_pause_secs));
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());
@@ -84,7 +86,7 @@ pub fn run(config: Config) -> Result<()> {
     let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
     let hud = Hud::new(mtm, 1.0);
     let tag = Hud::new(mtm, MINI_SCALE);
-    let rule = HudRule::new(config.hud.on_window_switch);
+    let rule = HudRule::new(config.hud.on_window_switch, config.hud.visible_ms());
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             mtm,
@@ -214,6 +216,12 @@ fn spawn_mingkuai_watcher() {
             || ffi::run_on_main(mingkuai_mode_changed),
         )
     });
+}
+
+/// Runs on the main thread after a typing onset of the HUD (`hud.on_typing_onset`). Shows the
+/// HUD unless it showed just before.
+pub fn typing_onset() {
+    probe(Reading::Onset { now_ms: now_ms() });
 }
 
 /// Runs on the main thread after the mode of Mingkuai changed. Shows the HUD if Mingkuai is the
@@ -359,6 +367,7 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
             r.hud_shown(now_ms());
         }
     });
+    state.rule.shown(now_ms());
     let running = state.hud.fading() || state.tag.fading();
     let config = &state.config.hud;
     match config.position {
