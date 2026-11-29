@@ -17,7 +17,7 @@ Run `imetap config set hud.position adhere`, start `imetapd --debug`, and read t
 
 ### `hud.on_typing_onset`
 
-Run `imetap config set hud.on_typing_onset true` and `imetap config set hud.typing_pause_secs 2`, and read the `read Onset` lines in the debug log.
+Run `imetap config set hud.on_typing_onset true` and `imetap config set hud.typing_pause_secs 2`, and read the `read Typed` lines in the debug log.
 
 - [ ] The first letter after a pause of 2 s shows the HUD, and the letter is typed at once.
 - [ ] Letters typed right after it, and a letter within 2 s after the HUD went away, do not show it.
@@ -25,3 +25,13 @@ Run `imetap config set hud.on_typing_onset true` and `imetap config set hud.typi
 - [ ] Shift before a capital letter does not cut the pause short. Command, Control or Option with a letter does not show it.
 - [ ] Switching apps with Command+Tab and typing at once shows the HUD once, not twice.
 - [ ] With `hud.position = "adhere"` the onset showing is the tag at the caret.
+
+### `hud.quiet`
+
+Run `imetap config set hud.quiet true`, give two apps different input sources, and read the `read` lines in the debug log.
+
+- [ ] Switching to the other app shows nothing, and the first letter typed there shows the HUD once, with the letter typed at once.
+- [ ] Switching to the other app and back without typing shows nothing, and typing then shows nothing either.
+- [ ] The reminder waits for typing the same way.
+- [ ] Hotkeys and Ctrl double and triple taps show at once, and a waiting showing is not shown again after them.
+- [ ] With `hud.on_typing_onset` on, a waiting showing and an onset on the same letter show once.
