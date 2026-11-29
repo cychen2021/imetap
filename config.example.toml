@@ -20,6 +20,12 @@ triple_ms = 300
 # Hold back the keys typed while a double tap is being applied (including the wait for a third tap)
 # and replay them afterwards, so that they reach the application in the new mode. Windows only.
 hold_input = true
+# When the double tap follows a run of letters typed in the wrong mode, retype them in the new mode:
+# from Chinese to English the composition is cancelled with Esc, from English to Chinese the letters
+# are erased with Backspace, and then they are typed again. A run ends at any other key, a click, a
+# focus change or a pause of over 3 seconds, and holds at most 32 letters. Off in password fields.
+# Windows only.
+retype = true
 
 [hotkeys]
 # Global hotkeys that switch the input method. An empty string disables one.

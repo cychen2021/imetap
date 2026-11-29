@@ -18,17 +18,26 @@ mod uia;
 
 pub use app::{is_running, run, running_debug_log, stop};
 
+use std::hint::black_box;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::debug;
+use crate::input::hold::HeldKey;
+use crate::input::retype::Letters;
 use crate::state::{Ime, Snapshot};
+
+/// How long a retype waits after cancelling or erasing the letters before it toggles, and after
+/// the toggle before it types them again, for the application and the input method to catch up.
+const RETYPE_STEP: Duration = Duration::from_millis(50);
 
 /// Initialises COM for the calling thread. Every thread that uses the types below needs this.
 pub fn init_com() {
@@ -75,18 +84,22 @@ impl Engine {
     /// The state of the foreground window's input method.
     pub fn snapshot(&self) -> Snapshot {
         let ime = ime::current();
-        let chinese = match ime {
-            Ime::Doubao => doubao::is_chinese().ok(),
-            Ime::Mingkuai => mingkuai::is_chinese().ok(),
-            Ime::Pinyin => self.tray.as_ref().and_then(|t| t.chinese_mode()),
-            _ => None,
-        };
-        let snapshot = Snapshot::new(ime, chinese);
+        let snapshot = Snapshot::new(ime, self.chinese(ime));
         match ime {
             Ime::Other => {
                 ime::other_name().map_or(snapshot, |name| snapshot.with_other_name(&name))
             }
             _ => snapshot,
+        }
+    }
+
+    /// Whether `ime` is in Chinese mode, when that can be told.
+    fn chinese(&self, ime: Ime) -> Option<bool> {
+        match ime {
+            Ime::Doubao => doubao::is_chinese().ok(),
+            Ime::Mingkuai => mingkuai::is_chinese().ok(),
+            Ime::Pinyin => self.tray.as_ref().and_then(|t| t.chinese_mode()),
+            _ => None,
         }
     }
 
@@ -163,6 +176,71 @@ impl Engine {
             _ => Ok(()),
         }
     }
+
+    /// Toggles Chinese/English and types `letters`, the run typed in the old mode, again in the
+    /// new one. From Chinese, the letters are still in the composition, so Esc cancels it. From
+    /// English, they were committed, so one Backspace each erases them. When `window`, where they
+    /// were typed, is no longer in front, in a password field, or when the mode cannot be told, it
+    /// just toggles. When the toggle fails, the letters are typed again in the old mode.
+    pub fn retype(&self, letters: &Letters, window: isize) -> Result<()> {
+        if ime::foreground() != window {
+            debug::log(|| "retype skipped: the window changed".to_string());
+            return self.toggle();
+        }
+        let password = self
+            .tray
+            .as_ref()
+            .and_then(uia::TrayReader::focus_is_password);
+        let chinese = self.chinese(ime::current());
+        debug::log(|| {
+            format!(
+                "retype {} letters password={password:?} chinese={chinese:?}",
+                letters.len()
+            )
+        });
+        let Some(chinese) = chinese.filter(|_| password == Some(false)) else {
+            return self.toggle();
+        };
+        if chinese {
+            ime_hotkey::tap_key(VK_ESCAPE, 1)?;
+        } else {
+            ime_hotkey::tap_key(VK_BACK, letters.len())?;
+        }
+        thread::sleep(RETYPE_STEP);
+        if let Err(e) = self.toggle() {
+            // The mode stayed, so typing the letters again puts back what was there.
+            let _ = replay_letters(letters);
+            return Err(e);
+        }
+        thread::sleep(RETYPE_STEP);
+        replay_letters(letters)
+    }
+}
+
+/// Types the letters of a run again, and zeroes the copy it makes.
+fn replay_letters(letters: &Letters) -> Result<()> {
+    let mut keys: Vec<HeldKey> = letters
+        .as_slice()
+        .iter()
+        .flat_map(|l| {
+            [false, true].map(|up| HeldKey {
+                vk: l.vk,
+                scan: l.scan,
+                extended: false,
+                up,
+            })
+        })
+        .collect();
+    let replayed = ime_hotkey::replay(&keys);
+    // The letters are private. Zero this copy too.
+    keys.fill(HeldKey {
+        vk: 0,
+        scan: 0,
+        extended: false,
+        up: false,
+    });
+    black_box(&mut keys);
+    replayed
 }
 
 impl Default for Engine {
