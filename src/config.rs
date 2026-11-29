@@ -102,7 +102,7 @@ pub struct TapConfig {
     /// that they reach the application in the new mode (Windows only).
     pub hold_input: bool,
     /// When a double tap follows a run of letters, retype them in the new mode: cancel the
-    /// composition or erase them first (Windows only).
+    /// composition or erase them first. Off by default, since it sends Esc or Backspace.
     pub retype: bool,
 }
 
@@ -114,7 +114,7 @@ impl Default for TapConfig {
             hold_ms: TapDetector::DEFAULT_HOLD_MS,
             triple_ms: TapDetector::DEFAULT_TRIPLE_MS,
             hold_input: true,
-            retype: true,
+            retype: false,
         }
     }
 }
