@@ -242,7 +242,7 @@ fn running_instance() -> Option<Instance> {
 }
 
 /// The PID of the running instance.
-fn running_pid() -> Option<u32> {
+pub fn running_pid() -> Option<u32> {
     running_instance().map(|i| i.pid)
 }
 
@@ -288,9 +288,37 @@ pub fn stop() -> Result<bool> {
     Ok(true)
 }
 
-pub fn start() -> Result<()> {
+/// Asks the running instance, with `SIGHUP`, to restart itself with the same executable,
+/// arguments and environment, which reads the configuration file again. Returns false when none
+/// runs. An older version quits on the signal without a replacement, and one that finds its
+/// configuration file invalid keeps running, which the caller sees.
+pub fn request_reload() -> Result<bool> {
+    let Some(pid) = running_pid() else {
+        return Ok(false);
+    };
+    Command::new("kill")
+        .args(["-HUP", &pid.to_string()])
+        .status()
+        .context("cannot run `kill`")?;
+    Ok(true)
+}
+
+/// Waits until the process `pid` no longer holds the single-instance lock, for at most `timeout`.
+pub fn wait_for_exit(pid: u32, timeout: Duration) {
+    let steps = timeout.as_millis() / 50;
+    for _ in 0..steps {
+        if running_pid() != Some(pid) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Starts the resident process in the background, with `--debug` when `debug` is set.
+pub fn start(debug: bool) -> Result<()> {
     let exe = daemon_exe()?;
     Command::new(exe)
+        .args(debug.then_some("--debug"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

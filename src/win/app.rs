@@ -14,15 +14,18 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW, HICON, KillTimer,
-    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
-    SendMessageTimeoutW, SetTimer, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW,
+    GetWindowThreadProcessId, HICON, KillTimer, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer,
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
@@ -33,7 +36,8 @@ use super::hooks::{
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
 use super::hud::Hud;
 use super::{Engine, ime, ime_hotkey, init_com, mingkuai, tray, uia};
-use crate::config::Config;
+use crate::config::{self, Config};
+use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::hold::HeldKey;
@@ -137,6 +141,8 @@ thread_local! {
     static DEBUG_QUERY_MESSAGE: Cell<u32> = const { Cell::new(0) };
     /// The id of the message that `switch telemetry` sends to set or ask the telemetry switch.
     static TELEMETRY_MESSAGE: Cell<u32> = const { Cell::new(0) };
+    /// The id of the message that `daemon reload` sends to make this process restart itself.
+    static RELOAD_MESSAGE: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Runs the tool until the user quits from the tray menu.
@@ -193,6 +199,8 @@ pub fn run(config: Config) -> Result<()> {
     DEBUG_QUERY_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(DEBUG_QUERY) }));
     // SAFETY: registers a window message by name.
     TELEMETRY_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(TELEMETRY_QUERY) }));
+    // SAFETY: as above.
+    RELOAD_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(RELOAD_REQUEST) }));
     update_tray(hwnd, None, true);
     send(Job::Probe);
 
@@ -383,6 +391,26 @@ fn log_telemetry(
     }
 }
 
+/// Answers a reload request: checks the configuration file, starts a copy of this process to take
+/// over, and quits. Returns 1 when it does, 2 when the file is invalid and 3 when the copy cannot
+/// start.
+fn restart(hwnd: HWND) -> isize {
+    if let Some(path) = config::config_path()
+        && let Err(e) = Config::load(&path)
+    {
+        debug::log(|| format!("reload refused: {e:#}"));
+        return 2;
+    }
+    if let Err(e) = spawn_replacement() {
+        debug::log(|| format!("cannot start the replacement: {e:#}"));
+        return 3;
+    }
+    debug::log(|| "reload: the replacement takes over".to_string());
+    // SAFETY: WM_CLOSE makes the window destroy itself, which ends the message loop.
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    1
+}
+
 /// The window of a running instance, if any.
 fn find_running() -> Option<HWND> {
     // SAFETY: looks a window up by class name.
@@ -449,6 +477,60 @@ pub fn running_telemetry(set: Option<bool>) -> Option<bool> {
 }
 
 /// Asks the running instance to quit. Returns false if none was running.
+/// The name of the window message that makes a running instance restart itself, as it was started.
+const RELOAD_REQUEST: PCWSTR = w!("imetap_reload");
+
+/// Asks the running instance to restart itself with the same executable, arguments and
+/// environment, which reads the configuration file again. Returns false when none runs or it does
+/// not take the request (an older version), and fails when it finds its configuration file invalid.
+pub fn request_reload() -> Result<bool> {
+    let Some(hwnd) = find_running() else {
+        return Ok(false);
+    };
+    let mut answer = 0usize;
+    // SAFETY: registers a window message by name and sends it to a window of another process with
+    // a timeout, so that a hung instance cannot block the caller.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            RegisterWindowMessageW(RELOAD_REQUEST),
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            2000,
+            Some(&mut answer),
+        )
+    };
+    match (sent.0 != 0, answer) {
+        (true, 1) => Ok(true),
+        (true, 2) => bail!(
+            "imetapd finds its configuration file invalid and keeps running (it may read another file than this command: run `imetap daemon run` in its environment to see the error)"
+        ),
+        (true, 3) => bail!("imetapd cannot start a copy of itself and keeps running"),
+        _ => Ok(false),
+    }
+}
+
+/// The PID of the running instance.
+pub fn running_pid() -> Option<u32> {
+    let hwnd = find_running()?;
+    let mut pid = 0u32;
+    // SAFETY: querying the owner of a window, into a local.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+/// Waits until the process `pid` has exited, for at most `timeout`.
+pub fn wait_for_exit(pid: u32, timeout: Duration) {
+    // SAFETY: opens the process only to wait on it, and closes the handle before returning.
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(process, timeout.as_millis() as u32);
+            let _ = CloseHandle(process);
+        }
+    }
+}
+
 pub fn stop() -> Result<bool> {
     let Some(hwnd) = find_running() else {
         return Ok(false);
@@ -603,6 +685,9 @@ unsafe extern "system" fn window_proc(
             debug::log(|| format!("telemetry {}", if wparam.0 == 1 { "on" } else { "off" }));
         }
         return LRESULT(hooks::telemetry_enabled() as isize);
+    }
+    if message != 0 && message == RELOAD_MESSAGE.with(Cell::get) {
+        return LRESULT(restart(hwnd));
     }
     // At login this tool may start before the taskbar exists. The icon is added again when it appears.
     if message != 0 && message == TASKBAR_CREATED.with(Cell::get) {

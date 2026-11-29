@@ -4,6 +4,7 @@ use std::env;
 use std::env::consts::EXE_SUFFIX;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{self, Command, Stdio};
 
 /// Where `scripts/install.py` puts the macOS app bundle's executable, relative to the home directory.
 pub const MAC_BUNDLE_EXE: &str = "Applications/imetap.app/Contents/MacOS/imetapd";
@@ -35,6 +36,35 @@ fn bundled_exe(exe: &Path, home: Option<&Path>) -> PathBuf {
         return bundled;
     }
     exe.to_path_buf()
+}
+
+/// In the environment of a resident process that another one started to take its place: the PID
+/// of the process it replaces, which it waits for.
+const REPLACES_VAR: &str = "IMETAP_REPLACES";
+
+/// Starts a copy of this resident process, with the same executable, arguments and environment, to
+/// take over once this process has quit. The caller then quits. A reload of the configuration does
+/// this, so that the new process is started as the old one was, whoever asked for the reload.
+pub fn spawn_replacement() -> io::Result<()> {
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .args(env::args_os().skip(1))
+        .env(REPLACES_VAR, process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NO_WINDOW
+        command.creation_flags(0x0000_0008 | 0x0800_0000);
+    }
+    command.spawn().map(drop)
+}
+
+/// The PID of the process that this one replaces, when [`spawn_replacement`] started it.
+pub fn replaced_pid() -> Option<u32> {
+    env::var(REPLACES_VAR).ok()?.parse().ok()
 }
 
 #[cfg(test)]
