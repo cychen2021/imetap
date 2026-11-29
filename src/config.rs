@@ -5,6 +5,8 @@
 //! `~/Library/Application Support` on macOS, `~/.config` elsewhere). A missing file means all
 //! defaults. Every key is optional.
 
+pub mod edit;
+
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
