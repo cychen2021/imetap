@@ -14,7 +14,7 @@ use objc2_foundation::MainThreadMarker;
 use super::ffi::{self, Timer};
 use super::hooks::{HOTKEYS, TAP, start_event_tap};
 use super::hud::{FADE_STEP_SECS, Hud};
-use super::{Engine, claim_pid, hotkeys, mingkuai, tray};
+use super::{Engine, claim_pid, exec_bundle, hotkeys, mingkuai, repair_autostart, tray};
 use crate::config::Config;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
@@ -46,6 +46,12 @@ thread_local! {
 
 /// Runs the tool until the user quits from the status item menu.
 pub fn run(config: Config) -> Result<()> {
+    if let Err(e) = exec_bundle() {
+        debug::log(|| format!("{e:#}"));
+    }
+    if let Err(e) = repair_autostart() {
+        debug::log(|| format!("cannot repair the login item: {e:#}"));
+    }
     claim_pid()?;
     let mtm = MainThreadMarker::new().expect("run must be called on the main thread");
     let app = NSApplication::sharedApplication(mtm);

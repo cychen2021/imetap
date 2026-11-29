@@ -72,14 +72,15 @@ fn data_dir() -> Result<PathBuf> {
         .to_path_buf())
 }
 
-/// The Chinese input method used last. Doubao when none is recorded.
+/// The Chinese input method used last. Shuangpin when none is recorded. Mingkuai is never
+/// recorded, because it has a mode of its own.
 pub fn last_chinese() -> Ime {
     data_dir()
         .ok()
         .and_then(|d| fs::read_to_string(d.join("last_chinese")).ok())
         .and_then(|s| Ime::parse(s.trim()))
-        .filter(|i| matches!(i, Ime::Doubao | Ime::Shuangpin | Ime::Mingkuai))
-        .unwrap_or(Ime::Doubao)
+        .filter(|i| matches!(i, Ime::Doubao | Ime::Shuangpin))
+        .unwrap_or(Ime::Shuangpin)
 }
 
 /// Records the Chinese input method used last.

@@ -16,7 +16,9 @@ mod mingkuai;
 mod tray;
 
 pub use app::run;
-pub use autostart::{is_enabled as autostart_enabled, set as set_autostart};
+pub use autostart::{
+    is_enabled as autostart_enabled, repair as repair_autostart, set as set_autostart,
+};
 
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -73,7 +75,8 @@ impl Engine {
             bail!("{} is not available on macOS", ime.name())
         };
         ffi::select_source(id)?;
-        if ime != Ime::Us {
+        // Mingkuai has its own mode, so it is never the source the double tap goes back to.
+        if !matches!(ime, Ime::Us | Ime::Mingkuai) {
             remember_chinese(ime);
         }
         Ok(())
@@ -189,6 +192,22 @@ pub fn start() -> Result<()> {
         .spawn()
         .context("cannot start imetapd")?;
     Ok(())
+}
+
+/// Replaces this process with the app bundle's executable when this is another copy of imetap and
+/// the bundle exists. Only the bundle holds the Accessibility permission. Returns only when there
+/// is nothing to hand over to, or the handover fails.
+pub fn exec_bundle() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let current = std::env::current_exe()?;
+    let target = daemon_exe()?;
+    if fs::canonicalize(&current).ok() == fs::canonicalize(&target).ok() {
+        return Ok(());
+    }
+    let err = Command::new(&target)
+        .args(std::env::args_os().skip(1))
+        .exec();
+    Err(err).with_context(|| format!("cannot start {}", target.display()))
 }
 
 /// Opens a file with the default application.

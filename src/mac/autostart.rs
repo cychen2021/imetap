@@ -52,6 +52,21 @@ pub fn set(enabled: bool, debug: bool) -> Result<()> {
     Ok(())
 }
 
+/// Points an existing login item at `daemon_exe()` when it names another executable, keeping its
+/// `--debug`. A login item written before the app bundle existed starts the ad-hoc signed binary,
+/// which has no Accessibility permission, so macOS asks again after every login.
+pub fn repair() -> Result<()> {
+    let path = launch_agent_path()?;
+    let Ok(old) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let exe = daemon_exe()?.display().to_string();
+    if !old.contains(&format!("<string>{exe}</string>")) {
+        set(true, old.contains("--debug"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
