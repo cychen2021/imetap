@@ -113,8 +113,9 @@ enum Job {
     Telemetry(Event, isize),
     /// Replay keys that were held back.
     Replay(Vec<HeldKey>),
-    /// Find the caret, for a showing of the tag (`hud.position = "adhere"`).
-    Locate(Snapshot),
+    /// Find the caret, for a showing of the tag (`hud.position = "adhere"`). The snapshot to show,
+    /// and the foreground window it was read for.
+    Locate(Snapshot, isize),
 }
 
 /// The answer to [`Job::Locate`]: the snapshot to show, and where the tag goes, or `None` to show
@@ -296,7 +297,7 @@ fn spawn_worker(
                 Job::Check => "check".to_string(),
                 Job::Replay(keys) => format!("replay {} keys", keys.len()),
                 Job::Telemetry(..) => "telemetry".to_string(),
-                Job::Locate(_) => "locate".to_string(),
+                Job::Locate(..) => "locate".to_string(),
             };
             let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
             let target = match &job {
@@ -322,9 +323,19 @@ fn spawn_worker(
                     post(WM_DRAIN);
                     continue;
                 }
-                Job::Locate(snapshot) => {
+                Job::Locate(snapshot, window) => {
+                    // The focus moved on since the state was read, so this showing is stale. The
+                    // window now in front gets a reading of its own.
+                    if engine.foreground() != window {
+                        debug::log(|| "caret skipped: the foreground window changed".to_string());
+                        continue;
+                    }
                     let mut tried = Vec::new();
                     let place = engine.locate_caret(&mut tried);
+                    if engine.foreground() != window {
+                        debug::log(|| "caret skipped: the foreground window changed".to_string());
+                        continue;
+                    }
                     debug::log(|| {
                         format!(
                             "caret window={} source={} tried=[{}] place={place:?}",
@@ -714,7 +725,7 @@ fn show_hud(app: &App, snapshot: Snapshot) {
     match app.config.hud.position {
         HudPosition::Default => app.hud.show(snapshot, &app.config.hud),
         HudPosition::Adhere => {
-            let _ = app.jobs.send(Job::Locate(snapshot));
+            let _ = app.jobs.send(Job::Locate(snapshot, ime::foreground()));
         }
     }
 }
