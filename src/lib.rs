@@ -2,8 +2,8 @@
 //! show a HUD whenever the input method or its mode changes.
 //!
 //! The platform-independent modules (`input`, `hud`, `state`, `protocol`, `config`, `debug`,
-//! `daemon_path`) are unit-tested without touching the OS. Everything that talks to the operating
-//! system lives in `win` (Windows) or `mac` (macOS).
+//! `daemon_path`, `telemetry`) are unit-tested without touching the OS. Everything that talks to
+//! the operating system lives in `win` (Windows) or `mac` (macOS).
 
 pub mod cli;
 pub mod config;
@@ -13,6 +13,7 @@ pub mod hud;
 pub mod input;
 pub mod protocol;
 pub mod state;
+pub mod telemetry;
 
 #[cfg(windows)]
 pub mod win;

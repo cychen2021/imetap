@@ -24,6 +24,9 @@ treeView-beta
             mod.rs ## the HUD's size, and one showing of it
             fade.rs ## brightness over time: fade in, hold, fade out
             reminder.rs ## shows the HUD again after idling or a long stay in one window
+        telemetry/
+            mod.rs ## finds typing onsets and mode errors, and formats their log lines
+            file.rs ## the data directory and the telemetry log
         protocol/
             doubao.rs ## builds and parses Doubao's pipe messages
             mingkuai.rs ## builds and parses Mingkuai's messages, and keeps watching its mode
