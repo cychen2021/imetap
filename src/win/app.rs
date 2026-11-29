@@ -102,7 +102,8 @@ enum Job {
     /// active input method.
     MingkuaiMode,
     /// Add the context to a telemetry event and append its line to the log.
-    Telemetry(Event),
+    /// The event and the foreground window when it happened.
+    Telemetry(Event, isize),
     /// Replay keys that were held back.
     Replay(Vec<HeldKey>),
 }
@@ -262,7 +263,7 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                 Job::Probe => "probe".to_string(),
                 Job::Check => "check".to_string(),
                 Job::Replay(keys) => format!("replay {} keys", keys.len()),
-                Job::Telemetry(_) => "telemetry".to_string(),
+                Job::Telemetry(..) => "telemetry".to_string(),
             };
             let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
             let target = match &job {
@@ -277,8 +278,8 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                 Job::Retype { letters, window } => (Some(engine.retype(&letters, window)), true),
                 Job::Show => (None, true),
                 Job::Probe | Job::Check | Job::MingkuaiMode => (None, false),
-                Job::Telemetry(event) => {
-                    log_telemetry(&engine, &mut last_onset, event);
+                Job::Telemetry(event, window) => {
+                    log_telemetry(&engine, &mut last_onset, event, window);
                     continue;
                 }
                 Job::Replay(keys) => {
@@ -354,9 +355,16 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
 
 /// Appends the line of a telemetry event. An onset gets the context read now, and an error the
 /// context of its onset.
-fn log_telemetry(engine: &Engine, last_onset: &mut Option<(u64, Context)>, event: Event) {
+fn log_telemetry(
+    engine: &Engine,
+    last_onset: &mut Option<(u64, Context)>,
+    event: Event,
+    window: isize,
+) {
+    // The mode is read now. That is still before any toggle that followed the event, since the
+    // worker takes its jobs in order.
     let read = || Context {
-        exe: ime::foreground_exe(),
+        exe: ime::window_exe(window),
         snapshot: engine.snapshot(),
     };
     let context = match &event {
@@ -676,9 +684,10 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_TELEMETRY => {
-            let events: Vec<Event> = TELEMETRY_EVENTS.with(|q| q.borrow_mut().drain(..).collect());
-            for event in events {
-                send(Job::Telemetry(event));
+            let events: Vec<(Event, isize)> =
+                TELEMETRY_EVENTS.with(|q| q.borrow_mut().drain(..).collect());
+            for (event, window) in events {
+                send(Job::Telemetry(event, window));
             }
             LRESULT(0)
         }

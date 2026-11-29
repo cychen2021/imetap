@@ -10,10 +10,12 @@ use std::collections::VecDeque;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, PostMessageW, SetTimer,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
+    CallNextHookEx, GetForegroundWindow, HHOOK, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, PostMessageW,
+    SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_XBUTTONDOWN,
 };
 
 use super::app::{
@@ -38,6 +40,8 @@ const VK_LCONTROL: u32 = 0xA2;
 const VK_RCONTROL: u32 = 0xA3;
 /// Shift, Alt and Win, left and right.
 const MODIFIER_VKS: [u32; 6] = [0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C];
+/// Ctrl, Alt and Win, which turn a letter into a shortcut.
+const SHORTCUT_VKS: [i32; 4] = [0x11, 0x12, 0x5B, 0x5C];
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_OBJECT_FOCUS: u32 = 0x8005;
@@ -61,7 +65,7 @@ thread_local! {
     /// `None` when telemetry is off.
     static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
     /// Telemetry events waiting for the window, which hands them to the worker.
-    pub static TELEMETRY_EVENTS: RefCell<VecDeque<telemetry::Event>> =
+    pub static TELEMETRY_EVENTS: RefCell<VecDeque<(telemetry::Event, isize)>> =
         RefCell::new(VecDeque::with_capacity(TELEMETRY_QUEUE));
     /// When the second tap of the last double tap was released, in the hooks' clock.
     static LAST_TAP_AT: Cell<u64> = const { Cell::new(0) };
@@ -89,7 +93,10 @@ impl Hooks {
             // The reminder sees input through them, and while the focus is not in a text field, a key
             // press or click asks for a new text field check.
             let wait_for_text = config.hud.wait_for_text_field && config.hud.on_window_switch;
-            if config.tap.enabled || config.reminder.enabled || wait_for_text {
+            // Telemetry needs them too. Turned on while running, when nothing else installed them,
+            // it sees input only from the next start.
+            let telemetry = telemetry::file::enabled();
+            if config.tap.enabled || config.reminder.enabled || wait_for_text || telemetry {
                 keyboard =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance), 0).ok();
                 mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(instance), 0).ok();
@@ -97,7 +104,7 @@ impl Hooks {
             let mut watched = vec![EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_IME_CHANGE];
             // A focus change ends the run of letters to retype, and is a break for telemetry,
             // which can be turned on while running.
-            if config.hud.wait_for_text_field || config.tap.enabled {
+            if config.hud.wait_for_text_field || config.tap.enabled || telemetry {
                 watched.push(EVENT_OBJECT_FOCUS);
             }
             let events = watched
@@ -177,15 +184,18 @@ fn retype(update: impl FnOnce(&mut Retype)) {
     }
 }
 
-/// Feeds telemetry, when it is on, and queues what it reports for the window.
+/// Feeds telemetry, when it is on, and queues what it reports for the window, with the foreground
+/// window of the moment, so that a late worker still names the right program.
 fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
     let event = TELEMETRY.with(|t| t.borrow_mut().as_mut().and_then(update));
     if let Some(event) = event {
+        // SAFETY: reading the foreground window has no preconditions.
+        let window = unsafe { GetForegroundWindow() }.0 as isize;
         let queued = TELEMETRY_EVENTS.with(|q| {
             let mut q = q.borrow_mut();
             let room = q.len() < TELEMETRY_QUEUE;
             if room {
-                q.push_back(event);
+                q.push_back((event, window));
             }
             room
         });
@@ -195,15 +205,24 @@ fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
     }
 }
 
-/// Sorts a key press for telemetry.
+/// Sorts a key press for telemetry. A letter with Ctrl, Alt or Win held is a shortcut, not typing.
 fn telemetry_key(vk: u32) -> telemetry::Key {
     match vk {
+        0x41..=0x5A if shortcut_held() => telemetry::Key::Other,
         0x41..=0x5A => telemetry::Key::Letter,
         VK_BACK => telemetry::Key::Backspace,
         VK_ESCAPE => telemetry::Key::Esc,
         VK_LCONTROL | VK_RCONTROL => telemetry::Key::Ctrl,
         _ => telemetry::Key::Other,
     }
+}
+
+/// Whether Ctrl, Alt or Win is held down.
+fn shortcut_held() -> bool {
+    // SAFETY: reading the key state has no preconditions. The high bit means down.
+    SHORTCUT_VKS
+        .iter()
+        .any(|&vk| unsafe { GetAsyncKeyState(vk) } < 0)
 }
 
 /// Turns telemetry on or off. `idle_secs` is the reminder's idle threshold.
@@ -279,6 +298,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 post_main(WM_PASSIVE);
             }
         }
+        if !injected && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            telemetry(|t| t.key(telemetry_key(info.vkCode), info.time as u64));
+        }
         if !injected && TAP_ENABLED.with(Cell::get) {
             // `time` is the event's own timestamp in ms, so a delayed hook call does not skew taps.
             let key = if matches!(info.vkCode, 0xA2 | 0xA3) {
@@ -302,9 +324,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             });
             if matches!(tap, Tap::Pending | Tap::Double) {
                 LAST_TAP_AT.with(|t| t.set(now));
-            }
-            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
-                telemetry(|t| t.key(telemetry_key(info.vkCode), now));
             }
             // A key typed while a double tap is being applied waits for it. This runs before
             // `post_tap`, so the Ctrl release that completes the double tap itself goes through.

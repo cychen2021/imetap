@@ -1,7 +1,7 @@
 //! Switching and identifying input methods through the Text Services Framework.
 
 use anyhow::{Result, bail};
-use windows::Win32::Foundation::{CloseHandle, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::{
     GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SNATIVELANGUAGENAME,
 };
@@ -164,12 +164,12 @@ pub fn foreground() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }
 
-/// The file name of the program that owns the foreground window, such as `chrome.exe`. Empty when
-/// it cannot be read, for example for an elevated program.
-pub fn foreground_exe() -> String {
+/// The file name of the program that owns `window`, such as `chrome.exe`. Empty when it cannot be
+/// read, for example for an elevated program or a window that is gone.
+pub fn window_exe(window: isize) -> String {
     let mut pid = 0u32;
-    // SAFETY: querying the owner of the foreground window, into a local.
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    // SAFETY: querying the owner of a window handle, into a local. A stale handle gives 0.
+    unsafe { GetWindowThreadProcessId(HWND(window as *mut _), Some(&mut pid)) };
     if pid == 0 {
         return String::new();
     }
