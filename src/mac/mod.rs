@@ -105,7 +105,8 @@ impl Engine {
     /// Toggles and types `letters`, the run typed in the old source or mode, again in the new one.
     /// From a Chinese source the letters are still in the composition, so Esc cancels it. From the
     /// US source they were committed, so one Delete each erases them. While secure input is on (a
-    /// password field) or in an unknown source, it just toggles.
+    /// password field) or in an unknown source, it just toggles. When the swap fails, the letters
+    /// are typed again in the old source.
     pub fn retype(&self, letters: &Letters) -> Result<()> {
         let secure = ffi::secure_input();
         let snapshot = self.snapshot();
@@ -131,13 +132,22 @@ impl Engine {
             }
         }
         thread::sleep(RETYPE_STEP);
-        self.toggle()?;
-        thread::sleep(RETYPE_STEP);
-        for letter in letters.as_slice() {
-            ffi::post_key(letter.vk as u16, 0)?;
+        if let Err(e) = self.toggle() {
+            // The source stayed, so typing the letters again puts back what was there.
+            let _ = post_letters(letters);
+            return Err(e);
         }
-        Ok(())
+        thread::sleep(RETYPE_STEP);
+        post_letters(letters)
     }
+}
+
+/// Types the letters of a run again.
+fn post_letters(letters: &Letters) -> Result<()> {
+    for letter in letters.as_slice() {
+        ffi::post_key(letter.vk as u16, 0)?;
+    }
+    Ok(())
 }
 
 impl Default for Engine {
