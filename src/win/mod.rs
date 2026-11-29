@@ -25,9 +25,9 @@ pub use app::{
 use std::hint::black_box;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -35,6 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::debug;
+use crate::ime_state::Target;
 use crate::input::hold::HeldKey;
 use crate::input::retype::Letters;
 use crate::state::{Ime, Snapshot};
@@ -42,6 +43,18 @@ use crate::state::{Ime, Snapshot};
 /// How long a retype waits after cancelling or erasing the letters before it toggles, and after
 /// the toggle before it types them again, for the application and the input method to catch up.
 const RETYPE_STEP: Duration = Duration::from_millis(50);
+/// How long the worker waits after an action before reading the state back.
+pub const SETTLE: Duration = Duration::from_millis(150);
+/// How a switch waits to take effect: the number of polls, the time between them and the poll at
+/// which the request is sent once more.
+const SWITCH_STEPS: u32 = 16;
+const SWITCH_STEP: Duration = Duration::from_millis(50);
+const SWITCH_RETRY_AT: u32 = 6;
+/// How a restore of Microsoft Pinyin's mode waits: for the modifiers to be released, between the
+/// readings of the taskbar, and for the taskbar to show the mode after the toggle.
+const MODIFIERS_WAIT: Duration = Duration::from_millis(500);
+const MODE_STEP: Duration = Duration::from_millis(50);
+const MODE_CONFIRM: Duration = Duration::from_millis(600);
 
 /// Initialises COM for the calling thread. Every thread that uses the types below needs this.
 pub fn init_com() {
@@ -153,12 +166,14 @@ impl Engine {
         let focus = self.tray.as_ref().and_then(uia::TrayReader::focus_info);
         format!(
             "hkl={:#x} tip={:?} name={:?}
-         focus={:?} text-field={}",
+         focus={:?} text-field={}
+         per-window-input={}",
             ime::layout(),
             ime::active_tip(),
             ime::other_name(),
             focus,
-            self.focus_in_text_field().0
+            self.focus_in_text_field().0,
+            ime::per_window_input().map_or("unknown", |on| if on { "on" } else { "off" })
         )
     }
 
@@ -175,6 +190,99 @@ impl Engine {
     /// Switches to another input method.
     pub fn set(&self, target: Ime) -> Result<()> {
         ime::activate(target)
+    }
+
+    /// Switches to another input method and waits until the foreground window uses it, so that a
+    /// reading afterwards shows what is in effect. A window can take a while to follow a switch,
+    /// or miss the request, so it is asked again once. It gives up when another window comes to
+    /// the front, and never waits less than a plain settle, since the mode of Microsoft Pinyin
+    /// shows up on the taskbar later than the switch itself.
+    pub fn set_and_wait(&self, target: Ime) -> Result<()> {
+        self.set(target)?;
+        let started = Instant::now();
+        let window = self.foreground();
+        for step in 0..SWITCH_STEPS {
+            if self.ime() == target || self.foreground() != window {
+                break;
+            }
+            if step == SWITCH_RETRY_AT {
+                let _ = self.set(target);
+            }
+            thread::sleep(SWITCH_STEP);
+        }
+        thread::sleep(SETTLE.saturating_sub(started.elapsed()));
+        Ok(())
+    }
+
+    /// Puts the foreground window in `target`: the input method, then the mode unless it is left
+    /// alone. Fails with the reason when the input method or the mode is not reached, which leaves
+    /// whatever part was set.
+    pub fn apply(&self, target: Target) -> Result<()> {
+        let window = self.foreground();
+        if self.ime() != target.ime {
+            self.set_and_wait(target.ime)?;
+            if self.foreground() != window {
+                bail!("the foreground window changed during the restore");
+            }
+            if self.ime() != target.ime {
+                bail!("the window did not switch to {}", target.ime.name());
+            }
+        }
+        let Some(chinese) = target.chinese else {
+            return Ok(());
+        };
+        match target.ime {
+            Ime::Doubao if doubao::is_chinese()? != chinese => doubao::set_chinese(chinese),
+            Ime::Mingkuai if mingkuai::is_chinese()? != chinese => mingkuai::set_chinese(chinese),
+            Ime::Pinyin => self.set_pinyin_mode(chinese, window),
+            _ => Ok(()),
+        }
+    }
+
+    /// Sets the mode of Microsoft Pinyin, which can only be toggled, and read from the taskbar.
+    /// The toggle hotkey goes once the modifiers are up, since a held Alt would make Ctrl+Space
+    /// another combination, and only after two agreeing readings, since the taskbar follows a
+    /// focus change late. It is never sent twice: when the taskbar is slow to show the new mode, a
+    /// second toggle would undo the first.
+    fn set_pinyin_mode(&self, chinese: bool, window: isize) -> Result<()> {
+        let tray = self.tray.as_ref().context("the taskbar cannot be read")?;
+        let started = Instant::now();
+        while ime_hotkey::modifiers_down() {
+            if started.elapsed() > MODIFIERS_WAIT {
+                bail!("a modifier key stayed down, so the toggle hotkey was not sent");
+            }
+            thread::sleep(MODE_STEP);
+        }
+        let mut last = tray.chinese_mode();
+        let mut now = None;
+        for _ in 0..6 {
+            thread::sleep(MODE_STEP);
+            let read = tray.chinese_mode();
+            if read.is_some() && read == last {
+                now = read;
+                break;
+            }
+            last = read;
+        }
+        let now = now.context("the taskbar does not show a steady mode of Microsoft Pinyin")?;
+        if now == chinese {
+            return Ok(());
+        }
+        if self.foreground() != window || self.ime() != Ime::Pinyin {
+            bail!("the foreground window changed before the toggle");
+        }
+        ime_hotkey::send_toggle()?;
+        let started = Instant::now();
+        while started.elapsed() < MODE_CONFIRM {
+            thread::sleep(MODE_STEP);
+            if tray.chinese_mode() == Some(chinese) {
+                return Ok(());
+            }
+        }
+        bail!(
+            "the taskbar does not show the {} mode after the toggle",
+            if chinese { "Chinese" } else { "English" }
+        )
     }
 
     /// Toggles Chinese/English in the current input method. Does nothing for the US layout.
