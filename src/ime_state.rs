@@ -366,9 +366,10 @@ impl ImeState {
     /// its process, is returned to apply when the state differs. Without a record, the state is
     /// left as it is and recorded.
     pub fn reading(&mut self, key: &FocusKey, now: Snapshot) -> Plan {
-        let kind = self.kind(key);
-        let window_entered = self.here != Some((key.pid, key.window));
-        let process_entered = self.here.map(|(pid, _)| pid) != Some(key.pid);
+        let (kind, new_process) = self.kind(key);
+        // A process id taken over by a new process is entered, even in a reused window handle.
+        let window_entered = new_process || self.here != Some((key.pid, key.window));
+        let process_entered = new_process || self.here.map(|(pid, _)| pid) != Some(key.pid);
         self.here = Some((key.pid, key.window));
         let slot = match kind {
             Kind::Untouched => return Plan::Keep,
@@ -390,13 +391,11 @@ impl ImeState {
         Plan::Keep
     }
 
-    /// How the state of the process of `key` is kept. A process id seen before with another
-    /// executable belongs to a new process, which loses the records of the old one.
     /// Takes the state after a switch of the user: a hotkey, a Ctrl tap, a change of mode inside
     /// Mingkuai. It is recorded even when it is the first reading in a window that focus has just
     /// come to, since the user chose it there, and a fixed process keeps it until focus leaves.
     pub fn switched(&mut self, key: &FocusKey, now: Snapshot) {
-        let slot = match self.kind(key) {
+        let slot = match self.kind(key).0 {
             Kind::Untouched | Kind::Fixed(_) => None,
             Kind::Global => Some(Slot::Global),
             Kind::Process => Some(Slot::Process(key.pid)),
@@ -408,16 +407,19 @@ impl ImeState {
         }
     }
 
-    fn kind(&mut self, key: &FocusKey) -> Kind {
-        if let Some((exe, kind)) = self.processes.get(&key.pid)
-            && *exe == key.exe
-        {
-            return *kind;
-        }
+    /// How the state of the process of `key` is kept, and whether a process id seen before now
+    /// belongs to a new process, which shows by another executable. The new process loses the
+    /// records of the old one.
+    fn kind(&mut self, key: &FocusKey) -> (Kind, bool) {
+        let reused = match self.processes.get(&key.pid) {
+            Some((exe, kind)) if *exe == key.exe => return (*kind, false),
+            Some(_) => true,
+            None => false,
+        };
         self.records.retain(|slot, _| slot.pid() != Some(key.pid));
         let kind = self.settings.kind(&key.exe, key.bundle.as_deref());
         self.processes.insert(key.pid, (key.exe.clone(), kind));
-        kind
+        (kind, reused)
     }
 
     /// Drops what is kept for processes and windows that are gone. `alive(pid, None)` tells whether
@@ -773,6 +775,13 @@ mod tests {
         state.reading(&key(1, 10, "new.exe"), US);
         state.reading(&key(3, 30, "c.exe"), US);
         assert_eq!(state.reading(&key(1, 10, "new.exe"), US), Plan::Keep);
+        // Its fixed state is set even in the same window handle as the reading before.
+        let mut state = ImeState::new(settings(Scope::PerProcess, &[("term", "fixed:us")]));
+        state.reading(&key(1, 10, "a.exe"), ZH);
+        assert_eq!(
+            state.reading(&key(1, 10, "term.exe"), ZH),
+            Plan::Apply(target(Ime::Us, None))
+        );
     }
 
     #[test]
