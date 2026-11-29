@@ -12,6 +12,7 @@ use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, type
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
 use crate::hud::reminder::now_ms;
+use crate::input::hold::KeyHold;
 use crate::input::onset::{HudOnset, Press};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
@@ -33,8 +34,19 @@ const LETTER_KEYCODES: [i64; 26] = [
     0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
 ];
 
+/// A key event held back while the input state is restored, to be posted afterwards.
+#[derive(Debug, Clone, Copy)]
+pub struct HeldEvent {
+    pub code: u16,
+    pub flags: u64,
+    pub down: bool,
+}
+
 thread_local! {
     pub static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
+    /// Key presses and releases typed while the input state is restored (`[ime_state]`). Modifier
+    /// changes go through, since each held event carries its flags.
+    pub static HOLD: RefCell<KeyHold<HeldEvent>> = RefCell::new(KeyHold::default());
     /// The hotkeys of `config.toml`.
     pub static HOTKEYS: RefCell<Vec<Hotkey>> = const { RefCell::new(Vec::new()) };
     static MAIN_TAP: Cell<Option<EventTap>> = const { Cell::new(None) };
@@ -192,6 +204,14 @@ fn on_event(event: &TapEvent) -> bool {
             if held {
                 return false;
             }
+            if hold(code, flags, true) {
+                return false;
+            }
+        }
+        ffi::KEY_UP => {
+            if hold(code, flags, false) {
+                return false;
+            }
         }
         ffi::LEFT_MOUSE_DOWN | ffi::RIGHT_MOUSE_DOWN | ffi::OTHER_MOUSE_DOWN => {
             let tap = TAP.with(|t| t.borrow_mut().pointer());
@@ -213,6 +233,16 @@ fn on_event(event: &TapEvent) -> bool {
         _ => {}
     }
     true
+}
+
+/// Offers a key event to the hold. Returns true when it is held, so the tap swallows it.
+fn hold(code: i64, flags: u64, down: bool) -> bool {
+    let event = HeldEvent {
+        code: code as u16,
+        flags,
+        down,
+    };
+    HOLD.with(|h| h.borrow_mut().capture(event))
 }
 
 /// Sorts a key press for the run of letters to retype.

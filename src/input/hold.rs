@@ -8,7 +8,7 @@
 
 use std::mem;
 
-/// One keyboard event, as the platform code needs it to replay it.
+/// One keyboard event, as the Windows code needs it to replay it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldKey {
     /// The virtual key code.
@@ -30,16 +30,26 @@ pub enum Reason {
     Restore = 2,
 }
 
-/// Queue of keyboard events captured while active.
-#[derive(Debug, Default)]
-pub struct KeyHold {
+/// Queue of keyboard events captured while active. `K` is the platform's own key event.
+#[derive(Debug)]
+pub struct KeyHold<K = HeldKey> {
     active: bool,
     /// The bits of the [`Reason`]s not released yet.
     reasons: u8,
-    queue: Vec<HeldKey>,
+    queue: Vec<K>,
 }
 
-impl KeyHold {
+impl<K> Default for KeyHold<K> {
+    fn default() -> Self {
+        Self {
+            active: false,
+            reasons: 0,
+            queue: Vec::new(),
+        }
+    }
+}
+
+impl<K> KeyHold<K> {
     /// Starts capturing for `reason`. Does nothing more when already active.
     pub fn begin(&mut self, reason: Reason) {
         self.active = true;
@@ -68,7 +78,7 @@ impl KeyHold {
 
     /// Offers an event: when active it is queued and the caller must swallow it (`true`). Otherwise
     /// the caller lets it through.
-    pub fn capture(&mut self, key: HeldKey) -> bool {
+    pub fn capture(&mut self, key: K) -> bool {
         if self.active {
             self.queue.push(key);
         }
@@ -77,7 +87,7 @@ impl KeyHold {
 
     /// Takes the events captured so far, in order. Capturing goes on, so the caller replays them and
     /// then calls `take` again until it is empty, and only then [`stop`](Self::stop)s.
-    pub fn take(&mut self) -> Vec<HeldKey> {
+    pub fn take(&mut self) -> Vec<K> {
         mem::take(&mut self.queue)
     }
 
