@@ -222,6 +222,12 @@ pub fn per_window_input() -> Option<bool> {
 /// The file name of the program that owns `window`, such as `chrome.exe`. Empty when it cannot be
 /// read, for example for an elevated program or a window that is gone.
 pub fn window_exe(window: isize) -> String {
+    let path = window_exe_path(window);
+    path.rsplit('\\').next().unwrap_or_default().to_string()
+}
+
+/// The full path of the program that owns `window`. Empty when it cannot be read.
+pub fn window_exe_path(window: isize) -> String {
     let mut pid = 0u32;
     // SAFETY: querying the owner of a window handle, into a local. A stale handle gives 0.
     unsafe { GetWindowThreadProcessId(HWND(window as *mut _), Some(&mut pid)) };
@@ -229,7 +235,7 @@ pub fn window_exe(window: isize) -> String {
         return String::new();
     }
     // SAFETY: opens the process for a limited query and closes the handle before returning.
-    let path = unsafe {
+    unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return String::new();
         };
@@ -246,8 +252,7 @@ pub fn window_exe(window: isize) -> String {
             return String::new();
         }
         String::from_utf16_lossy(&buf[..len as usize])
-    };
-    path.rsplit('\\').next().unwrap_or_default().to_string()
+    }
 }
 
 /// The keyboard layout handle of the foreground window's thread.

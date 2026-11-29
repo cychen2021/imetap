@@ -169,6 +169,9 @@ pub struct HudConfig {
     pub opacity: f32,
     /// Where it shows: the big box near the bottom of the screen, or a small tag at the caret.
     pub position: HudPosition,
+    /// With `position = "adhere"`, ask WezTerm for its cursor through `wezterm cli`, since it
+    /// exposes it to no caret source of the system.
+    pub wezterm_caret: bool,
     /// Background colour by mode.
     pub lang_colors: LangColors,
     /// Stripe colour by input method.
@@ -305,6 +308,7 @@ impl Default for HudConfig {
             fade_out_ms: 250,
             opacity: 0.85,
             position: HudPosition::Default,
+            wezterm_caret: true,
             lang_colors: LangColors::default(),
             ime_colors: ImeColors::default(),
             ime_labels: ImeLabels::default(),

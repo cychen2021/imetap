@@ -3,6 +3,7 @@
 
 pub mod fade;
 pub mod reminder;
+pub mod wezterm;
 
 use std::time::Instant;
 

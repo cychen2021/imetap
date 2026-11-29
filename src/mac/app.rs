@@ -4,13 +4,14 @@
 //! Everything runs on the main run loop, apart from the thread that watches the mode of Mingkuai.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::process;
 use std::thread;
 
 use anyhow::Result;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSStatusItem};
-use objc2_foundation::MainThreadMarker;
+use objc2_foundation::{MainThreadMarker, NSPoint};
 
 use super::ffi::{self, Timer};
 use super::hooks::{
@@ -23,8 +24,8 @@ use super::{
 use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
-use crate::hud::MINI_SCALE;
 use crate::hud::reminder::{Reminder, now_ms};
+use crate::hud::{MINI_SCALE, wezterm};
 use crate::ime_state::{FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target};
 use crate::input::hold::Reason;
 use crate::input::retype::Letters;
@@ -68,6 +69,8 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// `None` when the reminder is off. The event taps touch it, so it is kept out of `STATE`.
     pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
+    /// The number of the last showing, which a WezTerm caret lookup on its way checks.
+    static WEZTERM_ASK: Cell<u64> = const { Cell::new(0) };
     /// The next probe shows the HUD even if nothing changed.
     static REMIND_PENDING: Cell<bool> = const { Cell::new(false) };
     /// Where a focus change may lead to a restore of the input state, set after each reading.
@@ -625,35 +628,89 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
             r.hud_shown(now_ms());
         }
     });
+    // A WezTerm lookup still on its way is for an older showing.
+    let ask = WEZTERM_ASK.with(|a| {
+        a.set(a.get() + 1);
+        a.get()
+    });
+    if state.config.hud.position == HudPosition::Default {
+        present(state, snapshot, None);
+        return;
+    }
+    let caret = ffi::focused_caret();
+    let origin = caret.and_then(|caret| tag_origin(state.mtm, caret));
+    let wezterm = (origin.is_none() && state.config.hud.wezterm_caret)
+        .then(ffi::frontmost_wezterm)
+        .flatten();
+    debug::log(|| {
+        let source = match (origin, &wezterm) {
+            (Some(_), _) => "ax",
+            (None, Some(_)) => "wezterm",
+            (None, None) => "fallback",
+        };
+        format!(
+            "caret app={} source={source} caret={caret:?} place={origin:?}",
+            ffi::frontmost_exe()
+        )
+    });
+    match wezterm {
+        Some((pid, gui)) => locate_in_wezterm(snapshot, pid, gui, ask),
+        None => present(state, snapshot, origin),
+    }
+}
+
+/// Shows the tag at `origin`, or the box when there is none, and starts the fade.
+fn present(state: &mut State, snapshot: Snapshot, origin: Option<NSPoint>) {
     let running = state.hud.fading() || state.tag.fading();
     let config = &state.config.hud;
-    match config.position {
-        HudPosition::Default => state.hud.show(state.mtm, config, snapshot),
-        HudPosition::Adhere => {
-            let caret = ffi::focused_caret();
-            let origin = caret.and_then(|caret| tag_origin(state.mtm, caret));
-            debug::log(|| {
-                format!(
-                    "caret app={} source={} caret={caret:?} place={origin:?}",
-                    ffi::frontmost_exe(),
-                    if origin.is_some() { "ax" } else { "fallback" }
-                )
-            });
-            match origin {
-                Some(origin) => {
-                    state.hud.hide();
-                    state.tag.show_at(config, snapshot, origin);
-                }
-                None => {
-                    state.tag.hide();
-                    state.hud.show(state.mtm, config, snapshot);
-                }
-            }
+    match origin {
+        Some(origin) => {
+            state.hud.hide();
+            state.tag.show_at(config, snapshot, origin);
+        }
+        None => {
+            state.tag.hide();
+            state.hud.show(state.mtm, config, snapshot);
         }
     }
     if !running {
         ffi::schedule_once(FADE_STEP_SECS, fade_step);
     }
+}
+
+/// Asks WezTerm (`pid`, program `gui`) for its cursor on a thread of its own, since `wezterm cli`
+/// takes a tenth of a second or more, and then shows the HUD for showing number `ask`: the tag at
+/// the cursor, or the box. Nothing shows when another showing came in the meantime.
+fn locate_in_wezterm(snapshot: Snapshot, pid: u64, gui: PathBuf, ask: u64) {
+    thread::spawn(move || {
+        let cursor = wezterm::query(&gui, pid as u32);
+        ffi::run_on_main(move || {
+            STATE.with(|s| {
+                let Ok(mut s) = s.try_borrow_mut() else {
+                    return;
+                };
+                let Some(state) = s.as_mut() else { return };
+                if WEZTERM_ASK.with(Cell::get) != ask {
+                    return;
+                }
+                let caret = cursor
+                    .as_ref()
+                    .ok()
+                    .filter(|_| ffi::frontmost_pid() == pid)
+                    .and_then(|cursor| {
+                        let frame = ffi::focused_window_frame(pid)?;
+                        let scale = cursor.scale_to(f64::from(frame.width()));
+                        Some(cursor.on_screen(frame.left, frame.bottom, scale))
+                    });
+                let origin = caret.and_then(|caret| tag_origin(state.mtm, caret));
+                debug::log(|| {
+                    let error = cursor.as_ref().err().map(|e| format!("{e:#}"));
+                    format!("caret wezterm caret={caret:?} place={origin:?} error={error:?}")
+                });
+                present(state, snapshot, origin);
+            });
+        });
+    });
 }
 
 /// One step of the HUD's fade, which arms the next step until the fade is over. There is at most

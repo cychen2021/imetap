@@ -1,15 +1,17 @@
 //! Finds the text caret of the foreground window, for the tag of `hud.position = "adhere"`, and
 //! where the tag goes.
 //!
-//! Three sources, in order: `GetGUIThreadInfo` (Win32 edit controls and apps that move the system
-//! caret), MSAA `OBJID_CARET` (Chromium and Firefox answer it), and the selection of the UI
-//! Automation text pattern (WinUI, Word, Windows Terminal). The first that gives a believable caret
-//! wins. MSAA and UI Automation talk to the app, which may be slow, so this runs on the worker.
+//! Four sources, in order: `GetGUIThreadInfo` (Win32 edit controls and apps that move the system
+//! caret), MSAA `OBJID_CARET` (Chromium and Firefox answer it), the selection of the UI Automation
+//! text pattern (WinUI, Word, Windows Terminal), and for WezTerm, which answers none of them,
+//! `wezterm cli` (`hud.wezterm_caret`, `hud/wezterm.rs`). The first that gives a believable caret
+//! wins. All but the first talk to the app, which may be slow, so this runs on the worker.
 //!
 //! It works in physical pixels: the calling thread is made per-monitor DPI aware while it runs, so
 //! that every source and the monitor's work area agree, whatever the DPI of the monitor.
 
 use std::ffi::c_void;
+use std::path::Path;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -29,11 +31,13 @@ use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, OBJID_CARET,
+    GUITHREADINFO, GetClientRect, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+    OBJID_CARET,
 };
 use windows::core::Interface;
 
-use crate::hud::{CARET_GAP, HEIGHT, MINI_SCALE, ScreenRect, WIDTH, place_at_caret};
+use crate::hud::{CARET_GAP, HEIGHT, MINI_SCALE, ScreenRect, WIDTH, place_at_caret, wezterm};
+use crate::win::ime;
 
 /// Where the tag goes, in physical pixels, and the DPI of its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +58,13 @@ pub fn tag_size(dpi: u32) -> (i32, i32, f32) {
 }
 
 /// Where the tag goes for the caret of the foreground window. `None` when no source gives a caret
-/// that can be believed. `tried` lists what each source gave, for the debug log.
-pub fn locate(uia: Option<&IUIAutomation>, tried: &mut Vec<String>) -> Option<TagPlace> {
+/// that can be believed. `wezterm` allows the `wezterm cli` source. `tried` lists what each source
+/// gave, for the debug log.
+pub fn locate(
+    uia: Option<&IUIAutomation>,
+    wezterm: bool,
+    tried: &mut Vec<String>,
+) -> Option<TagPlace> {
     // SAFETY: switches this thread's DPI awareness for the duration of the lookup, and restores it.
     let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let found = (|| {
@@ -73,7 +82,13 @@ pub fn locate(uia: Option<&IUIAutomation>, tried: &mut Vec<String>) -> Option<Ta
                 return place;
             }
         }
-        None
+        if !wezterm {
+            return None;
+        }
+        let caret = wezterm_cursor(tried)?;
+        let place = place_for(caret, "wezterm");
+        tried.push(format!("wezterm={caret:?}"));
+        place
     })();
     // SAFETY: restores the awareness saved above.
     unsafe { SetThreadDpiAwarenessContext(old) };
@@ -113,6 +128,38 @@ fn place_for(caret: ScreenRect, source: &'static str) -> Option<TagPlace> {
         let gap = (CARET_GAP as f32 * scale / MINI_SCALE as f32).round() as i32;
         let (x, y) = place_at_caret(caret, screen, area, width, height, gap)?;
         Some(TagPlace { x, y, dpi, source })
+    }
+}
+
+/// The cursor of the WezTerm window in front, from `wezterm cli`. `None`, with nothing in `tried`,
+/// when the window in front is not WezTerm's.
+fn wezterm_cursor(tried: &mut Vec<String>) -> Option<ScreenRect> {
+    // SAFETY: reads the foreground window handle, which may be null.
+    let window = unsafe { GetForegroundWindow() };
+    let path = ime::window_exe_path(window.0 as isize);
+    let path = Path::new(&path);
+    let exe = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if !exe.eq_ignore_ascii_case("wezterm-gui.exe") {
+        return None;
+    }
+    let cursor = wezterm::query(path, ime::window_pid(window.0 as isize))
+        .inspect_err(|e| tried.push(format!("wezterm=Err({e:#})")))
+        .ok()?;
+    // SAFETY: reads the client area of the window into a local and maps its corner to the screen.
+    unsafe {
+        let mut client = RECT::default();
+        GetClientRect(window, &mut client).ok()?;
+        let mut corner = POINT {
+            x: 0,
+            y: client.bottom,
+        };
+        if !ClientToScreen(window, &mut corner).as_bool() {
+            return None;
+        }
+        Some(cursor.on_screen(corner.x, corner.y, 1.0))
     }
 }
 

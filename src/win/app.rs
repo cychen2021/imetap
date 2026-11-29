@@ -229,6 +229,7 @@ pub fn run(config: Config) -> Result<()> {
         located.clone(),
         hwnd.0 as isize,
         settings,
+        config.hud.wezterm_caret,
     );
     if mingkuai_wire::enabled() {
         spawn_mingkuai_watcher(hwnd.0 as isize);
@@ -330,6 +331,7 @@ fn spawn_worker(
     located: Arc<Mutex<VecDeque<Located>>>,
     main: isize,
     settings: Settings,
+    wezterm_caret: bool,
 ) {
     thread::spawn(move || {
         init_com();
@@ -425,7 +427,7 @@ fn spawn_worker(
                         continue;
                     }
                     let mut tried = Vec::new();
-                    let place = engine.locate_caret(&mut tried);
+                    let place = engine.locate_caret(wezterm_caret, &mut tried);
                     if engine.foreground() != window {
                         debug::log(|| "caret skipped: the foreground window changed".to_string());
                         continue;
