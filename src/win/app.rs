@@ -134,10 +134,12 @@ enum Job {
     /// Find the caret, for a showing of the tag (`hud.position = "adhere"`). The snapshot to show,
     /// and the foreground window it was read for.
     Locate(Snapshot, isize),
-    /// Set `ime_state.startup`, for the `attempt`th time.
+    /// Set `ime_state.startup` in the window in front when imetapd started (0 until the first
+    /// attempt reads it), for the `attempt`th time.
     Startup {
         target: Target,
         attempt: u32,
+        window: isize,
     },
 }
 
@@ -271,7 +273,11 @@ pub fn run(config: Config) -> Result<()> {
     RELOAD_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(RELOAD_REQUEST) }));
     update_tray(hwnd, None, true);
     if let Some(target) = startup {
-        send(Job::Startup { target, attempt: 1 });
+        send(Job::Startup {
+            target,
+            attempt: 1,
+            window: 0,
+        });
     }
     send(Job::Probe);
 
@@ -357,7 +363,9 @@ fn spawn_worker(
                 Job::Replay(keys) => format!("replay {} keys", keys.len()),
                 Job::Telemetry(..) => "telemetry".to_string(),
                 Job::Locate(..) => "locate".to_string(),
-                Job::Startup { target, attempt } => format!("startup {target:?} #{attempt}"),
+                Job::Startup {
+                    target, attempt, ..
+                } => format!("startup {target:?} #{attempt}"),
             };
             let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
             let set = matches!(job, Job::Set(_));
@@ -366,8 +374,15 @@ fn spawn_worker(
                 job,
                 Job::Set(_) | Job::Toggle | Job::Retype { .. } | Job::MingkuaiMode
             );
+            // The window in front before the action, which a switch of the user belongs to.
+            let before = engine.foreground();
+            // The target, the attempt and the window that startup acts on.
             let startup = match job {
-                Job::Startup { target, attempt } => Some((target, attempt)),
+                Job::Startup {
+                    target,
+                    attempt,
+                    window,
+                } => Some((target, attempt, if window == 0 { before } else { window })),
                 _ => None,
             };
             let check = matches!(job, Job::Check);
@@ -379,7 +394,16 @@ fn spawn_worker(
             };
             let (action, mut force) = match job {
                 Job::Set(ime) => (Some(engine.set_and_wait(ime)), true),
-                Job::Startup { target, .. } => (Some(engine.apply(target)), false),
+                Job::Startup { target, .. } => {
+                    // Startup acts on the window in front when imetapd started, never on one
+                    // the user moved to while it was retrying.
+                    if startup.is_some_and(|(_, _, window)| window == before) {
+                        (Some(engine.apply(target)), false)
+                    } else {
+                        debug::log(|| "startup dropped: another window is in front".to_string());
+                        (None, false)
+                    }
+                }
                 Job::Toggle => (Some(engine.toggle()), true),
                 Job::Retype { letters, window } => (Some(engine.retype(&letters, window)), true),
                 Job::Show => (None, true),
@@ -437,7 +461,7 @@ fn spawn_worker(
                 // waited for itself.
                 thread::sleep(SETTLE);
             }
-            if let Some((target, attempt)) = startup
+            if let Some((target, attempt, window)) = startup
                 && let Some(e) = &error
             {
                 debug::log(|| format!("startup {target:?} attempt {attempt}: {e}"));
@@ -446,7 +470,11 @@ fn spawn_worker(
                     thread::spawn(move || {
                         thread::sleep(STARTUP_RETRY);
                         let attempt = attempt + 1;
-                        let _ = jobs.send(Job::Startup { target, attempt });
+                        let _ = jobs.send(Job::Startup {
+                            target,
+                            attempt,
+                            window,
+                        });
                     });
                     error = None;
                 } else {
@@ -457,7 +485,11 @@ fn spawn_worker(
             let window = engine.foreground();
             let mut snapshot = engine.snapshot();
             if let Some(state) = ime_state.as_mut() {
-                if let Some(restore) = follow_focus(&engine, state, window, snapshot, user_switch) {
+                // A switch belongs to the window it was made in. When focus moved during it,
+                // `follow_focus` finds that window no longer in front and records nothing.
+                let read_in = if user_switch { before } else { window };
+                if let Some(restore) = follow_focus(&engine, state, read_in, snapshot, user_switch)
+                {
                     snapshot = restore.snapshot;
                     if let Some(e) = restore.error {
                         force = true;
