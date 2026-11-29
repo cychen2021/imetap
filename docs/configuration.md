@@ -18,6 +18,37 @@ With `hud.on_typing_onset = true`, the HUD also shows on the first key that type
 
 With `hud.quiet = true`, the passive showings, the window switch showing and the reminder, do not show right away. They wait for the next key that types a character in the window where they came up, and show with it, with no pause needed. If the focus leaves that window first, the showing is dropped, so passing through windows without typing shows nothing. On macOS the window is the frontmost application, since macOS tells of no window changes inside one. The showings you ask for (hotkeys, double and triple Ctrl taps, the tray or menu bar icon) and the typing onsets still show at once, and a waiting showing and a typing onset on the same key show once. It applies to both `hud.position` values.
 
+## Input state per process
+
+`[ime_state]` decides what happens to the input method and its mode when focus moves, and what is set when imetapd starts.
+
+`scope` is `"global"` (one state everywhere), `"per_process"` (each process keeps its own), `"per_window"` (each window keeps its own) or `"platform_default"` (imetap does nothing, the default). The state of a process or window is the one you leave it in: a hotkey, a Ctrl tap, a switch in the system's own menu or hotkey, and a change of mode inside Mingkuai all count. When focus comes to a process or window that has a state, imetap puts it back. One that imetap has not seen yet keeps whatever state it has, and imetap starts recording it. Records are dropped when their window closes or their process exits.
+
+`[[ime_state.process]]` rules give single programs their own policy, and win over `scope`. They are checked in order, and the first whose `match` fits is used:
+
+- `match = "<name>"` or `"plain:<name>"` compares the executable's file name without case, with `.exe` optional on Windows. On macOS it is also compared with the bundle id (`com.apple.Terminal`).
+- `match = "re:<regex>"` is a regular expression ([fancy-regex](https://docs.rs/fancy-regex) syntax) matched without case anywhere in the file name or the bundle id. Use `^` and `$` to match the whole name.
+- `policy = "persist"` keeps one state for the process, `"persist_per_window"` one per window, and `"inherit"` follows `scope`.
+- `policy = "fixed:<ime>:<en|ch>"` or `"fixed:<ime>"` sets that state every time focus enters the process. A switch of yours lasts until you leave it, and the fixed state is set again when you come back.
+
+`startup` is set once when imetapd starts: `"<ime>:<en|ch>"`, `"<ime>"`, or `"platform_default"` for nothing.
+
+A target without a mode (`"doubao"`) switches the input method and leaves its mode alone. For the US keyboard, which has a single mode, `"us"` is the same as `"us:en"`. The input methods are `us`, `pinyin` and `doubao` on Windows, `us`, `doubao` and `shuangpin` on macOS, and `mingkuai` on both with `[mingkuai_integrate]` enabled. A target that imetap cannot follow to the input method and mode written is an error when the file is loaded:
+
+| Target | Windows | macOS |
+|---|---|---|
+| `us:ch` | error | error |
+| `pinyin`, `pinyin:en`, `pinyin:ch` | fine | error, not on macOS |
+| `doubao:en`, `doubao:ch` | fine | `doubao:en` is an error (English is the US input source), `doubao:ch` is `doubao` |
+| `shuangpin`, `shuangpin:en`, `shuangpin:ch` | error, not on Windows | `shuangpin:en` is an error, `shuangpin:ch` is `shuangpin` |
+| `mingkuai`, `mingkuai:en`, `mingkuai:ch` | fine with `[mingkuai_integrate]` enabled | fine with `[mingkuai_integrate]` enabled |
+
+An input method left out of an `imes` list is an error too, and so is a regular expression that does not compile.
+
+Some failures can only happen while imetap runs: the input method is not installed, the Doubao or Mingkuai server is down, or the Microsoft Pinyin toggle did not take. Then imetap switches the input method only, leaves the mode as it is, writes a line to the debug log and shows the HUD, so you see the state you are really in.
+
+The keys you type while imetap puts a state back are held and replayed once it is in place, so the first key lands in the right state. The HUD shows the state after the restore, and the window switch showing and quiet mode compare against it. What imetap restores is not a switch of yours: it is not retyped by a double tap and not counted in the telemetry.
+
 ## Mingkuai
 
 Mingkuai is an input method that is deeply integrated with imetap. Its server `mingkuaid` offers the Chinese/English mode over a named pipe (Windows) or a Unix socket (macOS), so imetap reads and sets the mode directly, and follows it when it changes inside Mingkuai (which causes no system event). Mingkuai has no entry in `imes`. It is off by default: set `enabled = true` in `[mingkuai_integrate]`, which also takes `hotkey`, `color` and `label`. With it off, Mingkuai counts as an unknown input method. Run `imetap daemon reload` after changing it.
