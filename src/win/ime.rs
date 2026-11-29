@@ -1,11 +1,14 @@
 //! Switching and identifying input methods through the Text Services Framework.
 
 use anyhow::{Result, bail};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::{
     GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SNATIVELANGUAGENAME,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
@@ -15,7 +18,7 @@ use windows::Win32::UI::TextServices::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
 };
-use windows::core::{GUID, PCWSTR};
+use windows::core::{GUID, PCWSTR, PWSTR};
 
 use super::init_com;
 use crate::protocol::mingkuai;
@@ -159,6 +162,37 @@ fn request_layout(hkl: isize) -> Result<()> {
 pub fn foreground() -> isize {
     // SAFETY: querying the foreground window has no preconditions.
     unsafe { GetForegroundWindow().0 as isize }
+}
+
+/// The file name of the program that owns `window`, such as `chrome.exe`. Empty when it cannot be
+/// read, for example for an elevated program or a window that is gone.
+pub fn window_exe(window: isize) -> String {
+    let mut pid = 0u32;
+    // SAFETY: querying the owner of a window handle, into a local. A stale handle gives 0.
+    unsafe { GetWindowThreadProcessId(HWND(window as *mut _), Some(&mut pid)) };
+    if pid == 0 {
+        return String::new();
+    }
+    // SAFETY: opens the process for a limited query and closes the handle before returning.
+    let path = unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return String::new();
+        };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let read = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        if read.is_err() {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
+    };
+    path.rsplit('\\').next().unwrap_or_default().to_string()
 }
 
 /// The keyboard layout handle of the foreground window's thread.

@@ -6,9 +6,10 @@ imetap daemon start | stop         manage the background process
 imetap daemon reload               read the configuration file again
 imetap switch im us|pinyin|doubao|mingkuai  switch input method (shuangpin on macOS)
 imetap switch lang                 toggle Chinese/English
+imetap switch telemetry on|off|status  mode-error telemetry (off by default)
 imetap status [-v]                 process, login item and current input method
 imetap autostart enable [--debug] | disable | status
-imetap paths                       configuration file, debug log and background process
+imetap paths                       configuration file, logs and background process
 imetap init                        write the default configuration file
 imetap config edit [--gui]         open the configuration file in $EDITOR (or the default editor)
 ```
@@ -18,5 +19,7 @@ imetap config edit [--gui]         open the configuration file in $EDITOR (or th
 There are two programs. `imetap` is the command line. `imetapd` is the background process that `imetap daemon start` and the login entry launch (on Windows it has no console window).
 
 `imetap daemon run` runs the background process in the foreground. `imetap daemon run --debug`, `imetapd --debug`, or `IMETAP_DEBUG=1` in its environment, makes it write a debug log to `imetap-debug.log` in the temporary directory (`imetap paths` and `imetap status` show where). `imetap autostart enable --debug` makes the login entry start it that way. The tray menu offers "Run at login", "Open config file" and "Quit".
+
+`imetap switch telemetry on` turns on a log of how often typing starts in the wrong mode, so that you can see when you tend to forget it (Windows only for now). It logs a typing onset for the first letter typed after a break (a window switch, a click, a focus move or a pause of 3 seconds or more), classed as `after_idle` (no activity for `reminder.idle_secs`), `after_window_switch`, `after_click_same_window`, `after_focus_same_window` or `after_pause_same_window`. It logs a mode error when, within 2 seconds of the last key of an onset's run of letters, the retype double tap fires or a plain double tap follows Backspace or Esc. Each line holds the class, the pause, the program (such as `chrome.exe`) and the input method and mode, never what was typed. The log is `imetap-telemetry.log` in `%LOCALAPPDATA%\imetap`, rotated to `.old` at 5 MB, and works without `--debug`. The switch is kept in the file `telemetry` next to it, so it stays on across restarts, and the running background process takes it at once. `imetap status` shows the switch and `imetap paths` the log. `uv run scripts/telemetry.py` prints the onsets, errors and error rate per class and per program, and a histogram of the pause before the errors that came after a pause.
 
 `imetap daemon start` checks the configuration file first and prints the error, without starting, when it is invalid. `imetap daemon reload` checks the configuration file, then stops the background process and starts it again. It does not reload inside the running process. When no background process runs, it only checks the file.

@@ -27,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::hooks::{
-    HOLD, HOLD_ENABLED, Hooks, MAIN, REMIND_PENDING, REMINDER, RETYPE, RETYPE_ENABLED, TAP,
-    TAP_ENABLED, WAIT_FOR_TEXT,
+    self, HOLD, HOLD_ENABLED, Hooks, MAIN, REMIND_PENDING, REMINDER, RETYPE, RETYPE_ENABLED, TAP,
+    TAP_ENABLED, TELEMETRY_EVENTS, WAIT_FOR_TEXT,
 };
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
 use super::hud::Hud;
@@ -41,6 +41,7 @@ use crate::input::retype::Letters;
 use crate::input::tap::{Tap, TapDetector};
 use crate::protocol::mingkuai as mingkuai_wire;
 use crate::state::{HudRule, Ime, Reading, Snapshot};
+use crate::telemetry::{self, Context, Event};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 /// The worker finished a job and queued an outcome.
@@ -60,6 +61,8 @@ pub const WM_REMIND: u32 = WM_APP + 5;
 const WM_DRAIN: u32 = WM_APP + 8;
 /// From the Mingkuai watcher thread: the mode of Mingkuai changed.
 const WM_MINGKUAI: u32 = WM_APP + 9;
+/// From the hooks: telemetry events wait in `TELEMETRY_EVENTS`.
+pub const WM_TELEMETRY: u32 = WM_APP + 10;
 
 const TIMER_DEBOUNCE: usize = 1;
 /// Ends the wait for a third Ctrl tap.
@@ -98,6 +101,9 @@ enum Job {
     /// The mode of Mingkuai changed inside Mingkuai. Read the state and show it if Mingkuai is the
     /// active input method.
     MingkuaiMode,
+    /// Add the context to a telemetry event and append its line to the log.
+    /// The event and the foreground window when it happened.
+    Telemetry(Event, isize),
     /// Replay keys that were held back.
     Replay(Vec<HeldKey>),
 }
@@ -129,6 +135,8 @@ thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     /// The id of the message `status` sends to ask whether the debug log is on.
     static DEBUG_QUERY_MESSAGE: Cell<u32> = const { Cell::new(0) };
+    /// The id of the message that `switch telemetry` sends to set or ask the telemetry switch.
+    static TELEMETRY_MESSAGE: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Runs the tool until the user quits from the tray menu.
@@ -160,6 +168,7 @@ pub fn run(config: Config) -> Result<()> {
     TAP.with(|t| *t.borrow_mut() = tap);
     TAP_ENABLED.with(|t| t.set(config.tap.enabled));
     HOLD_ENABLED.with(|h| h.set(config.tap.hold_input));
+    hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
     let r = &config.reminder;
     if r.enabled {
@@ -182,6 +191,8 @@ pub fn run(config: Config) -> Result<()> {
     TASKBAR_CREATED.with(|m| m.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }));
     // SAFETY: registers a window message by name.
     DEBUG_QUERY_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(DEBUG_QUERY) }));
+    // SAFETY: registers a window message by name.
+    TELEMETRY_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(TELEMETRY_QUERY) }));
     update_tray(hwnd, None, true);
     send(Job::Probe);
 
@@ -235,6 +246,8 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
     thread::spawn(move || {
         init_com();
         let engine = Engine::new();
+        // The context of the last onset, for the error that may follow it.
+        let mut last_onset: Option<(u64, Context)> = None;
         let post = |message: u32| {
             // SAFETY: posting to the main window handle, which outlives the worker.
             unsafe { PostMessageW(Some(HWND(main as *mut _)), message, WPARAM(0), LPARAM(0)).ok() };
@@ -250,6 +263,7 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                 Job::Probe => "probe".to_string(),
                 Job::Check => "check".to_string(),
                 Job::Replay(keys) => format!("replay {} keys", keys.len()),
+                Job::Telemetry(..) => "telemetry".to_string(),
             };
             let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
             let target = match &job {
@@ -264,6 +278,10 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                 Job::Retype { letters, window } => (Some(engine.retype(&letters, window)), true),
                 Job::Show => (None, true),
                 Job::Probe | Job::Check | Job::MingkuaiMode => (None, false),
+                Job::Telemetry(event, window) => {
+                    log_telemetry(&engine, &mut last_onset, event, window);
+                    continue;
+                }
                 Job::Replay(keys) => {
                     if let Err(e) = ime_hotkey::replay(&keys) {
                         eprintln!("imetap: {e:#}");
@@ -335,6 +353,36 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
     });
 }
 
+/// Appends the line of a telemetry event. An onset gets the context read now, and an error the
+/// context of its onset.
+fn log_telemetry(
+    engine: &Engine,
+    last_onset: &mut Option<(u64, Context)>,
+    event: Event,
+    window: isize,
+) {
+    // The mode is read now. That is still before any toggle that followed the event, since the
+    // worker takes its jobs in order.
+    let read = || Context {
+        exe: ime::window_exe(window),
+        snapshot: engine.snapshot(),
+    };
+    let context = match &event {
+        Event::Onset(onset) => {
+            let context = read();
+            *last_onset = Some((onset.id, context.clone()));
+            context
+        }
+        Event::Error(error) => match last_onset.take() {
+            Some((id, context)) if id == error.onset.id => context,
+            _ => read(),
+        },
+    };
+    if let Err(e) = telemetry::file::append(&telemetry::line(&event, &context)) {
+        eprintln!("imetap: {e:#}");
+    }
+}
+
 /// The window of a running instance, if any.
 fn find_running() -> Option<HWND> {
     // SAFETY: looks a window up by class name.
@@ -361,6 +409,36 @@ pub fn running_debug_log() -> Option<bool> {
             hwnd,
             RegisterWindowMessageW(DEBUG_QUERY),
             WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            500,
+            Some(&mut answer),
+        )
+    };
+    (sent.0 != 0).then_some(answer != 0)
+}
+
+/// The name of the window message that sets or asks the telemetry switch of a running instance.
+/// `wparam` is 0 for off, 1 for on and 2 to ask, and the answer is 1 when it is on.
+const TELEMETRY_QUERY: PCWSTR = w!("imetap_telemetry");
+
+/// Sets (`Some`) or asks (`None`) the telemetry switch of the running instance, and returns the
+/// switch in effect. `None` when none runs or it does not answer.
+pub fn running_telemetry(set: Option<bool>) -> Option<bool> {
+    let hwnd = find_running()?;
+    let request = match set {
+        Some(false) => 0,
+        Some(true) => 1,
+        None => 2,
+    };
+    let mut answer = 0usize;
+    // SAFETY: registers a window message by name and sends it to a window of another process with
+    // a timeout, so that a hung instance cannot block the caller.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            RegisterWindowMessageW(TELEMETRY_QUERY),
+            WPARAM(request),
             LPARAM(0),
             SMTO_ABORTIFHUNG,
             500,
@@ -424,6 +502,7 @@ fn drain(hwnd: HWND) {
 /// The job of a double tap: retype the run of letters it took, or just toggle.
 fn toggle_job() -> Job {
     let letters = RETYPE.with(|r| r.borrow_mut().take_for_toggle());
+    hooks::telemetry_double_tap(!letters.is_empty());
     if letters.is_empty() {
         Job::Toggle
     } else {
@@ -513,6 +592,18 @@ unsafe extern "system" fn window_proc(
     if message != 0 && message == DEBUG_QUERY_MESSAGE.with(Cell::get) {
         return LRESULT(debug::enabled() as isize);
     }
+    if message != 0 && message == TELEMETRY_MESSAGE.with(Cell::get) {
+        if wparam.0 <= 1 {
+            let idle_secs = APP.with(|a| {
+                a.borrow()
+                    .as_ref()
+                    .map_or(300, |app| app.config.reminder.idle_secs)
+            });
+            hooks::set_telemetry(wparam.0 == 1, idle_secs);
+            debug::log(|| format!("telemetry {}", if wparam.0 == 1 { "on" } else { "off" }));
+        }
+        return LRESULT(hooks::telemetry_enabled() as isize);
+    }
     // At login this tool may start before the taskbar exists. The icon is added again when it appears.
     if message != 0 && message == TASKBAR_CREATED.with(Cell::get) {
         let last = APP.with(|a| a.borrow().as_ref().and_then(|app| app.rule.last()));
@@ -590,6 +681,14 @@ unsafe extern "system" fn window_proc(
         }
         WM_OUTCOME => {
             on_outcomes(hwnd);
+            LRESULT(0)
+        }
+        WM_TELEMETRY => {
+            let events: Vec<(Event, isize)> =
+                TELEMETRY_EVENTS.with(|q| q.borrow_mut().drain(..).collect());
+            for (event, window) in events {
+                send(Job::Telemetry(event, window));
+            }
             LRESULT(0)
         }
         WM_MINGKUAI => {

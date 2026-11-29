@@ -16,7 +16,7 @@ mod pipe;
 mod tray;
 mod uia;
 
-pub use app::{is_running, run, running_debug_log, stop};
+pub use app::{is_running, run, running_debug_log, running_telemetry, stop};
 
 use std::hint::black_box;
 use std::path::Path;
