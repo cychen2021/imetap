@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::core::HSTRING;
 
-use crate::hold::HeldKey;
+use crate::input::hold::HeldKey;
 
 const KEY: &str = r"Control Panel\Input Method\Hot Keys\00000010";
 
@@ -179,12 +179,9 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_virtual_key_means_no_hotkey() {
+    fn bad_values_mean_no_hotkey() {
+        // A zero virtual key, and a value too short to hold one.
         assert_eq!(decode(&[0, 0, 0, 0], &[0x02, 0xC0, 0, 0]), None);
-    }
-
-    #[test]
-    fn short_values_are_rejected() {
         assert_eq!(decode(&[0x20], &[0x02, 0xC0, 0, 0]), None);
     }
 

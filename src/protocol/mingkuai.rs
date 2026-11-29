@@ -1,8 +1,8 @@
 //! The wire format of the Mingkuai server (`mingkuaid`), for reading and setting its
 //! Chinese/English mode.
 //!
-//! The support is hidden: it is on only when `mingkuai-integrate.enable` is true in
-//! `config.toml`. When it is off, Mingkuai counts as an unknown input method.
+//! The support is on only when `mingkuai_integrate.enabled` is true in `config.toml`. When it is
+//! off, Mingkuai counts as an unknown input method.
 //!
 //! ```text
 //! message : length u32 little-endian | that many bytes of JSON
@@ -12,22 +12,33 @@
 //! error   : {"error":{"message":"..."}}
 //! ```
 //!
-//! The mode is one mode for all applications. This module only builds and parses messages.
-//! The pipe I/O lives in `win::mingkuai`, and the socket I/O of macOS in `mac::mingkuai`.
+//! The mode is one mode for all applications. This module builds and parses messages, and runs
+//! the watch loop over a platform's connection. The pipe I/O lives in `win::mingkuai`, and the
+//! socket I/O of macOS in `mac::mingkuai`.
 
+use std::env;
+use std::mem;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+
+use crate::debug;
 
 /// Size of the length before each message, in bytes.
 pub const LENGTH_LEN: usize = 4;
 /// Replies longer than this are an error. The server limit is 1 MiB.
 pub const MAX_REPLY_LEN: usize = 1 << 20;
 
+/// How long the watch loop waits before it connects again.
+const WATCH_RETRY: Duration = Duration::from_secs(5);
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Turns the Mingkuai support on or off, from `mingkuai-integrate.enable`.
+/// Turns the Mingkuai support on or off, from `mingkuai_integrate.enabled`.
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
 }
@@ -39,18 +50,48 @@ pub fn enabled() -> bool {
 
 /// The pipe name of the server of the current user, without the platform prefix.
 pub fn pipe_name() -> String {
-    let user = std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
+    let user = env::var("USERNAME")
+        .or_else(|_| env::var("USER"))
         .unwrap_or_default();
     format!("mingkuai-{user}")
 }
 
 /// The socket file of the server of the current user on macOS. The server lives in the Application
 /// Support folder of the user, with the permissions of the user only.
-#[cfg(unix)]
-pub fn socket_path() -> Result<std::path::PathBuf> {
-    let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-    Ok(std::path::PathBuf::from(home).join("Library/Application Support/Mingkuai/mingkuaid.sock"))
+pub fn socket_path() -> Result<PathBuf> {
+    let home = env::var_os("HOME").context("HOME is not set")?;
+    Ok(PathBuf::from(home).join("Library/Application Support/Mingkuai/mingkuaid.sock"))
+}
+
+/// Watches the mode over one connection. `watch` is the platform's call that connects, sends
+/// `"watch_mode"` and hands each mode to its callback until the connection ends. The first mode is
+/// the mode at the time of the connection, not a change, so `on_change` runs for the later ones
+/// only. Returns when the connection fails or ends.
+pub fn watch_changes(
+    watch: impl Fn(&mut dyn FnMut(bool)) -> Result<()>,
+    on_change: impl Fn(),
+) -> Result<()> {
+    let mut first = true;
+    watch(&mut |chinese| {
+        debug::log(|| format!("mingkuai mode chinese={chinese} first={first}"));
+        if !mem::replace(&mut first, false) {
+            on_change();
+        }
+    })
+}
+
+/// Runs [`watch_changes`] for good, connecting again 5 seconds after each failure or end, for
+/// example while the server is not running. Run it on a thread of its own.
+pub fn keep_watching(
+    watch: impl Fn(&mut dyn FnMut(bool)) -> Result<()>,
+    on_change: impl Fn(),
+) -> ! {
+    loop {
+        if let Err(e) = watch_changes(&watch, &on_change) {
+            debug::log(|| format!("mingkuai watch: {e:#}"));
+        }
+        thread::sleep(WATCH_RETRY);
+    }
 }
 
 /// A complete request asking for the Chinese/English mode.
@@ -106,6 +147,8 @@ pub fn parse_mode_reply(body: &[u8]) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     #[test]
@@ -118,6 +161,7 @@ mod tests {
             parse_length(set[..4].try_into().unwrap()).unwrap(),
             set.len() - 4
         );
+        assert!(parse_length((MAX_REPLY_LEN as u32 + 1).to_le_bytes()).is_err());
     }
 
     #[test]
@@ -129,7 +173,15 @@ mod tests {
     }
 
     #[test]
-    fn too_large_replies_are_rejected() {
-        assert!(parse_length((MAX_REPLY_LEN as u32 + 1).to_le_bytes()).is_err());
+    fn only_changes_after_the_first_mode_are_reported() {
+        let changes = Cell::new(0);
+        let watch = |on_mode: &mut dyn FnMut(bool)| {
+            for chinese in [true, false, true] {
+                on_mode(chinese);
+            }
+            bail!("connection closed")
+        };
+        assert!(watch_changes(watch, || changes.set(changes.get() + 1)).is_err());
+        assert_eq!(changes.get(), 2);
     }
 }

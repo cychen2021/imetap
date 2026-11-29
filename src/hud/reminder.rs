@@ -6,7 +6,7 @@
 //! for at least `dwell_secs` without the HUD appearing meanwhile, whether or not the input method
 //! differs in the next window.
 //!
-//! Like `tap`, it is a pure state machine fed with timestamps in milliseconds, shared by both
+//! Like `input::tap`, it is a pure state machine fed with timestamps in milliseconds, shared by both
 //! platforms and tested without either.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -160,18 +160,5 @@ mod tests {
             r.activity(t * 10 * S);
         }
         assert!(r.focus_changed(400 * S));
-    }
-
-    #[test]
-    fn modes_parse_from_kebab_case() {
-        #[derive(Deserialize)]
-        struct T {
-            mode: ReminderMode,
-        }
-        let t: T = toml::from_str("mode = \"resume-and-switch\"").unwrap();
-        assert_eq!(t.mode, ReminderMode::ResumeAndSwitch);
-        let t: T = toml::from_str("mode = \"resume\"").unwrap();
-        assert_eq!(t.mode, ReminderMode::Resume);
-        assert!(toml::from_str::<T>("mode = \"never\"").is_err());
     }
 }

@@ -9,7 +9,7 @@ use std::env;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-use crate::daemon_exe;
+use crate::daemon_path::daemon_exe;
 
 use anyhow::Result;
 use windows::Win32::System::Registry::{
@@ -39,7 +39,7 @@ pub fn task_exists() -> bool {
 /// The command line the login entry runs, with `--debug` when it should write the debug log.
 fn run_command(debug: bool) -> Result<String> {
     let flag = if debug { " --debug" } else { "" };
-    Ok(format!("\"{}\" run{flag}", daemon_exe()?.display()))
+    Ok(format!("\"{}\"{flag}", daemon_exe()?.display()))
 }
 
 /// Creates the logon task for the current user. Fails without elevation.

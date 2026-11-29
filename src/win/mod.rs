@@ -3,20 +3,30 @@
 //! Everything that touches the Win32 API is in this module tree. The unsafe calls are confined to
 //! thin wrappers with a safety comment.
 
-pub mod app;
+mod app;
 pub mod autostart;
-pub mod doubao;
-pub mod hotkey;
-pub mod hud;
+mod doubao;
+mod hooks;
+mod hotkeys;
+mod hud;
 pub mod ime;
-pub mod mingkuai;
-pub mod uia;
+mod ime_hotkey;
+mod mingkuai;
+mod pipe;
+mod tray;
+mod uia;
 
+pub use app::{is_running, run, running_debug_log, stop};
+
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::state::{Ime, Snapshot};
 
@@ -24,6 +34,30 @@ use crate::state::{Ime, Snapshot};
 pub fn init_com() {
     // SAFETY: called once per thread. A repeated call returns S_FALSE, which is fine.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+}
+
+/// Opens a file with its default application.
+pub fn open(path: &Path) -> Result<()> {
+    // SAFETY: shell-opens a path. The HSTRING outlives the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(path.as_os_str()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // A value of 32 or less is an error code.
+    if result.0 as usize <= 32 {
+        bail!(
+            "Windows cannot open {} (error {})",
+            path.display(),
+            result.0 as usize
+        );
+    }
+    Ok(())
 }
 
 /// Reads and changes the input method state. Owns the UI Automation client, so keep one per thread.
@@ -125,7 +159,7 @@ impl Engine {
         match ime::current() {
             Ime::Doubao => doubao::set_chinese(!doubao::is_chinese()?),
             Ime::Mingkuai => mingkuai::set_chinese(!mingkuai::is_chinese()?),
-            Ime::Pinyin => hotkey::send_toggle(),
+            Ime::Pinyin => ime_hotkey::send_toggle(),
             _ => Ok(()),
         }
     }

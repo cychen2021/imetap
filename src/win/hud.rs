@@ -1,13 +1,11 @@
 //! The HUD: a translucent, click-through, always-on-top box in the middle of the primary monitor.
 
-use std::cell::RefCell;
-use std::time::Instant;
-
 use anyhow::Result;
+use std::cell::RefCell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, HGDIOBJ,
+    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, HDC, HGDIOBJ,
     InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
     SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
@@ -23,31 +21,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::config::HudConfig;
-use crate::fade::Fade;
+use crate::hud::{Appearance, BOTTOM_MARGIN, CORNER_RADIUS, HEIGHT, STRIPE, WIDTH};
 use crate::state::{Color, HudStyle, Rgb, Snapshot};
 
 /// Timer that steps the brightness: fade in, hold, fade out.
 const TIMER_FADE: usize = 1;
 const FADE_STEP_MS: u32 = 15;
 
-/// Logical size of the box (at 96 DPI).
-const WIDTH: i32 = 240;
-/// Width of the stripe on the left that names the input method.
-const STRIPE: i32 = 60;
-const HEIGHT: i32 = 100;
-/// Gap between the box and the bottom edge of the monitor's work area.
-const BOTTOM_MARGIN: i32 = 48;
-
 struct Shown {
     snapshot: Snapshot,
     style: HudStyle,
     /// The window's alpha at full brightness, from the configured opacity.
     alpha: u8,
-    fade: Fade,
-    /// When this appearance started, and how far into the curve it began (non-zero when it took
-    /// over from one that was still visible).
-    started: Instant,
-    offset_ms: u64,
+    appearance: Appearance,
     /// The last brightness set, from 0.0 to 1.0.
     level: f32,
 }
@@ -99,24 +85,20 @@ impl Hud {
     /// Shows the snapshot in the middle of the primary monitor.
     pub fn show(&self, snapshot: Snapshot, config: &HudConfig) {
         let alpha = (config.opacity.clamp(0.0, 1.0) * 255.0) as u8;
-        let fade = config.fade();
         // Showing again while still visible carries on from the current brightness.
-        let previous = SHOWN.with(|s| s.borrow().as_ref().map(|shown| shown.level));
         // SAFETY: querying the visibility of the window owned by `self`.
         let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
-        let offset_ms = match previous {
-            Some(level) if visible => fade.start_for(level),
-            _ => 0,
-        };
-        let level = fade.level(offset_ms);
+        let level_now = SHOWN
+            .with(|s| s.borrow().as_ref().map(|shown| shown.level))
+            .filter(|_| visible);
+        let appearance = Appearance::start(config.fade(), level_now);
+        let level = appearance.level().unwrap_or(0.0);
         SHOWN.with(|s| {
             *s.borrow_mut() = Some(Shown {
                 snapshot,
                 style: config.style(snapshot),
                 alpha,
-                fade,
-                started: Instant::now(),
-                offset_ms,
+                appearance,
                 level,
             })
         });
@@ -143,7 +125,7 @@ impl Hud {
                 LWA_ALPHA,
             )
             .ok();
-            let radius = scale(24);
+            let radius = scale(CORNER_RADIUS);
             SetWindowRgn(
                 self.hwnd,
                 Some(CreateRoundRectRgn(
@@ -179,13 +161,7 @@ fn rgb([r, g, b]: Rgb) -> COLORREF {
 /// Draws `text` centred in `area` with a font of the given pixel height.
 ///
 /// SAFETY: `hdc` must be a valid device context.
-pub(super) unsafe fn draw_text(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    text: &str,
-    mut area: RECT,
-    pixels: i32,
-    weight: i32,
-) {
+pub unsafe fn draw_text(hdc: HDC, text: &str, mut area: RECT, pixels: i32, weight: i32) {
     unsafe {
         let font = CreateFontW(
             -pixels,
@@ -277,11 +253,7 @@ fn on_timer(hwnd: HWND, id: usize) {
     let alpha = SHOWN.with(|s| {
         let mut s = s.borrow_mut();
         let shown = s.as_mut()?;
-        let elapsed = shown.started.elapsed().as_millis() as u64 + shown.offset_ms;
-        if shown.fade.finished(elapsed) {
-            return None;
-        }
-        shown.level = shown.fade.level(elapsed);
+        shown.level = shown.appearance.level()?;
         Some((shown.alpha as f32 * shown.level) as u8)
     });
     // SAFETY: timers and layered attributes of the window being processed.

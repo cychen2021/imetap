@@ -1,9 +1,11 @@
 # imetap configuration. Every key is optional. The values below are the defaults.
-# Restart imetap after editing (`imetap restart`).
+# Reload imetap after editing (`imetap daemon reload`).
 
-# The input methods imetap handles: "us", "pinyin" (Windows), "doubao", "shuangpin" (macOS). One left
-# out gets no hotkey, cannot be set, and shows on the HUD as an unknown input method.
-enable = ["us", "pinyin", "doubao", "shuangpin"]
+# The input methods imetap handles, among "us", "pinyin" (Windows), "doubao" and "shuangpin" (macOS):
+# "all_available" for those the system offers (added in its input settings), or a list such as
+# ["us", "doubao"]. One left out gets no hotkey, cannot be set, and shows on the HUD as an unknown
+# input method.
+imes = "all_available"
 
 [tap]
 # Double-tap Ctrl to toggle Chinese/English. Triple-tap it to show the HUD without changing anything.
@@ -65,10 +67,21 @@ doubao = "豆"
 shuangpin = "双"
 other = "其"
 
+[mingkuai_integrate]
+# Mingkuai is an input method that imetap supports through its server `mingkuaid`: imetap reads and
+# sets its Chinese/English mode, and follows the mode when it changes inside Mingkuai. It is not
+# governed by `imes`. With enabled = false, Mingkuai counts as an unknown input method.
+enabled = false
+# The hotkey that switches to Mingkuai. An empty string disables it.
+hotkey = ""
+# The colour of its stripe on the HUD, and its label (one or two characters).
+color = "teal"
+label = "明"
+
 [tray]
 # The tray icon (the menu bar icon on macOS) shows "中" or "E" by the current language. When false it
 # always shows the imetap logo.
-enable_lang_indicator = true
+lang_indicator = true
 
 [reminder]
 # Show the HUD again when the input method may have been forgotten.
