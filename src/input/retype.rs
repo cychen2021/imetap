@@ -180,6 +180,11 @@ impl Retype {
         }
     }
 
+    /// Whether a double tap took a run that is not empty and waits for its toggle.
+    pub fn has_taken(&self) -> bool {
+        self.taken.as_ref().is_some_and(|run| !run.is_empty())
+    }
+
     /// The run to retype for the double tap that fired. Empty when there is none, so the caller
     /// just toggles.
     pub fn take_for_toggle(&mut self) -> Letters {

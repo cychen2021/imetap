@@ -26,13 +26,23 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::OnceLock;
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
 use crate::daemon_path::daemon_exe;
 use crate::debug;
+use crate::input::retype::Letters;
 use crate::state::{Ime, Snapshot};
 use ime::{ime_of, last_chinese, remember_chinese, source_id};
+
+/// `kVK_Escape` and `kVK_Delete` (Backspace).
+const KEYCODE_ESCAPE: u16 = 53;
+const KEYCODE_DELETE: u16 = 51;
+/// How long a retype waits after cancelling or erasing the letters before it swaps, and after the
+/// swap before it types them again, for the app and the input method to catch up.
+const RETYPE_STEP: Duration = Duration::from_millis(50);
 
 /// The supported input methods that the system offers. Call it from the main thread only.
 pub fn available_imes() -> Vec<Ime> {
@@ -90,6 +100,43 @@ impl Engine {
             Ime::Us | Ime::Other => self.set(last_chinese()),
             _ => self.set(Ime::Us),
         }
+    }
+
+    /// Toggles and types `letters`, the run typed in the old source or mode, again in the new one.
+    /// From a Chinese source the letters are still in the composition, so Esc cancels it. From the
+    /// US source they were committed, so one Delete each erases them. While secure input is on (a
+    /// password field) or in an unknown source, it just toggles.
+    pub fn retype(&self, letters: &Letters) -> Result<()> {
+        let secure = ffi::secure_input();
+        let snapshot = self.snapshot();
+        let chinese = match snapshot.ime {
+            Ime::Us => Some(false),
+            Ime::Other => None,
+            _ => snapshot.chinese,
+        };
+        debug::log(|| {
+            format!(
+                "retype {} letters secure={secure} chinese={chinese:?}",
+                letters.len()
+            )
+        });
+        let Some(chinese) = chinese.filter(|_| !secure && !letters.is_empty()) else {
+            return self.toggle();
+        };
+        if chinese {
+            ffi::post_key(KEYCODE_ESCAPE, 0)?;
+        } else {
+            for _ in 0..letters.len() {
+                ffi::post_key(KEYCODE_DELETE, 0)?;
+            }
+        }
+        thread::sleep(RETYPE_STEP);
+        self.toggle()?;
+        thread::sleep(RETYPE_STEP);
+        for letter in letters.as_slice() {
+            ffi::post_key(letter.vk as u16, 0)?;
+        }
+        Ok(())
     }
 }
 

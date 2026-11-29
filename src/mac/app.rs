@@ -12,12 +12,13 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSStatusItem};
 use objc2_foundation::MainThreadMarker;
 
 use super::ffi::{self, Timer};
-use super::hooks::{HOTKEYS, TAP, start_event_tap};
+use super::hooks::{self, HOTKEYS, RETYPE_ENABLED, TAP, start_event_tap};
 use super::hud::{FADE_STEP_SECS, Hud};
 use super::{Engine, claim_pid, exec_bundle, hotkeys, mingkuai, repair_autostart, tray};
 use crate::config::Config;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
+use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
 use crate::state::{HudRule, Ime, Reading, Snapshot};
@@ -60,6 +61,7 @@ pub fn run(config: Config) -> Result<()> {
     HOTKEYS.with(|h| *h.borrow_mut() = hotkeys::from_config(&config));
     let tap = TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms);
     TAP.with(|t| *t.borrow_mut() = tap);
+    RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());
@@ -95,6 +97,12 @@ pub fn run(config: Config) -> Result<()> {
 pub enum Action {
     Set(Ime),
     Toggle,
+    /// Toggle and type the letters of the run again in the new source or mode, then post the key
+    /// (code and flags) that was held back, if any.
+    Retype {
+        letters: Box<Letters>,
+        trailing: Option<(u16, u64)>,
+    },
     /// Show the HUD without changing anything.
     Show,
 }
@@ -113,9 +121,16 @@ fn act(action: Action) {
             return;
         };
         let Some(state) = s.as_mut() else { return };
-        let result = match action {
-            Action::Set(ime) => state.engine.set(ime),
+        let result = match &action {
+            Action::Set(ime) => state.engine.set(*ime),
             Action::Toggle => state.engine.toggle(),
+            Action::Retype { letters, trailing } => {
+                let result = state.engine.retype(letters);
+                match trailing {
+                    Some((code, flags)) => result.and(ffi::post_key(*code, *flags)),
+                    None => result,
+                }
+            }
             Action::Show => Ok(()),
         };
         if let Err(e) = &result {
@@ -125,9 +140,11 @@ fn act(action: Action) {
         debug::log(|| {
             format!(
                 "action {} error={:?} snapshot={snapshot:?}",
-                match action {
+                match &action {
                     Action::Set(ime) => format!("set {ime:?}"),
                     Action::Toggle => "toggle".to_string(),
+                    // Only the length: the letters are private.
+                    Action::Retype { letters, .. } => format!("retype {} letters", letters.len()),
                     Action::Show => "show".to_string(),
                 },
                 result.as_ref().err().map(|e| format!("{e:#}"))
@@ -217,6 +234,7 @@ pub fn note_activity() {
 
 /// Feeds a change of the frontmost application to the reminder, then reads the state.
 fn focus_changed() {
+    hooks::focus_changed();
     let due = REMINDER.with(|r| {
         r.borrow_mut()
             .as_mut()
