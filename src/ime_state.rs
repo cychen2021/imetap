@@ -392,6 +392,22 @@ impl ImeState {
 
     /// How the state of the process of `key` is kept. A process id seen before with another
     /// executable belongs to a new process, which loses the records of the old one.
+    /// Takes the state after a switch of the user: a hotkey, a Ctrl tap, a change of mode inside
+    /// Mingkuai. It is recorded even when it is the first reading in a window that focus has just
+    /// come to, since the user chose it there, and a fixed process keeps it until focus leaves.
+    pub fn switched(&mut self, key: &FocusKey, now: Snapshot) {
+        let slot = match self.kind(key) {
+            Kind::Untouched | Kind::Fixed(_) => None,
+            Kind::Global => Some(Slot::Global),
+            Kind::Process => Some(Slot::Process(key.pid)),
+            Kind::Window => Some(Slot::Window(key.pid, key.window)),
+        };
+        self.here = Some((key.pid, key.window));
+        if let Some(slot) = slot {
+            self.records.insert(slot, now);
+        }
+    }
+
     fn kind(&mut self, key: &FocusKey) -> Kind {
         if let Some((exe, kind)) = self.processes.get(&key.pid)
             && *exe == key.exe
@@ -690,6 +706,26 @@ mod tests {
         );
         state.reading(&other, US);
         assert_eq!(state.reading(&term, US), Plan::Keep);
+    }
+
+    #[test]
+    fn a_switch_right_after_a_focus_change_is_kept() {
+        let mut state = ImeState::new(settings(Scope::PerProcess, &[("term", "fixed:us")]));
+        let a = key(1, 10, "a.exe");
+        let b = key(2, 20, "b.exe");
+        state.reading(&a, ZH);
+        state.reading(&b, ZH);
+        // A hotkey in a before its focus change was read: recorded, not undone.
+        state.switched(&a, US);
+        assert_eq!(state.reading(&a, US), Plan::Keep);
+        assert_eq!(
+            state.reading(&b, US),
+            Plan::Apply(target(Ime::Pinyin, Some(true)))
+        );
+        assert_eq!(state.reading(&a, ZH), Plan::Apply(target(Ime::Us, None)));
+        // In a fixed process, it lasts until focus leaves.
+        state.switched(&key(3, 30, "term.exe"), ZH);
+        assert_eq!(state.reading(&key(3, 30, "term.exe"), ZH), Plan::Keep);
     }
 
     #[test]
