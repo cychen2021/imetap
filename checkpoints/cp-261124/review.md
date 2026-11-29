@@ -69,7 +69,7 @@ Options: (a) move the platform independent decisions into pure, tested functions
 Since then: (b) is done (`5f4552c` split both files into `app.rs`, `hooks.rs`, `hotkeys.rs`, `tray.rs` and `hud.rs`), and (a) too (revision-where-to-look-2.md: `state::HudRule` and `protocol::mingkuai::keep_watching`).
 Scope: the two `app.rs` files plus `src/state.rs` and `src/protocol/mingkuai.rs`. Entry points: the show decision at `src/win/app.rs:464` and `src/mac/app.rs:140` (both `HudRule::read`), the Mingkuai watch loop at `src/win/app.rs:205` and `src/mac/app.rs:171` (both `keep_watching`).
 
-### Where to Look - 3: Hidden Mingkuai support spreads through the code
+### Where to Look - 3: Hidden Mingkuai support spreads through the code (settled, see revision-where-to-look-3.md: Mingkuai is no longer hidden, it is documented as a special input method)
 
 What: Mingkuai is meant to stay out of the README and help, but it is now in 17 files, in a global switch set by `cli::main` (`mingkuai::set_enabled`), in `Ime` and in the hotkey list of both platforms.
 Why now: a second private input method, or a request to publish Mingkuai, would force another round of edits in all of these places.

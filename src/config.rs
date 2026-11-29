@@ -159,7 +159,7 @@ pub struct HudConfig {
     /// The big label on the stripe, by input method.
     pub ime_labels: ImeLabels,
     /// Stripe colour and label of Mingkuai. Not a key of `[hud]`: `Config::parse` copies them
-    /// from the hidden `[mingkuai_integrate]`.
+    /// from `[mingkuai_integrate]`.
     #[serde(skip)]
     pub mingkuai: (Color, String),
 }
@@ -332,7 +332,7 @@ pub struct Config {
     pub hud: HudConfig,
     pub tray: TrayConfig,
     pub reminder: ReminderConfig,
-    /// The hidden Mingkuai support. It is not in `config.example.toml`.
+    /// The Mingkuai support.
     #[serde(rename = "mingkuai_integrate")]
     pub mingkuai: MingkuaiConfig,
 }
@@ -402,7 +402,7 @@ impl<'de> Deserialize<'de> for Imes {
     }
 }
 
-/// `[mingkuai_integrate]`: the hidden Mingkuai support. Off by default.
+/// `[mingkuai_integrate]`: the Mingkuai support. Off by default.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct MingkuaiConfig {
@@ -678,9 +678,8 @@ mod tests {
     }
 
     #[test]
-    fn the_mingkuai_support_is_hidden_and_off_by_default() {
+    fn the_mingkuai_support_is_off_by_default() {
         let c = Config::default();
-        assert!(!DEFAULT_TOML.contains("mingkuai"));
         assert_eq!(c.shortcut(Ime::Mingkuai).unwrap(), None);
         let text = "[mingkuai_integrate]\nenabled = true\nhotkey = \"Ctrl+Shift+M\"\ncolor = \"pink\"\nlabel = \"明快\"\n";
         let c = Config::parse(text).unwrap();

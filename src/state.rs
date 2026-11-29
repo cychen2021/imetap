@@ -22,7 +22,7 @@ pub enum Ime {
     Doubao,
     /// Apple Shuangpin (macOS).
     Shuangpin,
-    /// Mingkuai (Windows). Known only when `mingkuai_integrate.enabled` is set.
+    /// Mingkuai, on Windows and macOS. Known only when `mingkuai_integrate.enabled` is set.
     Mingkuai,
     /// Anything else (another layout or IME).
     Other,

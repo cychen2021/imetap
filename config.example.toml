@@ -67,6 +67,17 @@ doubao = "豆"
 shuangpin = "双"
 other = "其"
 
+[mingkuai_integrate]
+# Mingkuai is an input method that imetap supports through its server `mingkuaid`: imetap reads and
+# sets its Chinese/English mode, and follows the mode when it changes inside Mingkuai. It is not
+# governed by `imes`. With enabled = false, Mingkuai counts as an unknown input method.
+enabled = false
+# The hotkey that switches to Mingkuai. An empty string disables it.
+hotkey = ""
+# The colour of its stripe on the HUD, and its label (one or two characters).
+color = "teal"
+label = "明"
+
 [tray]
 # The tray icon (the menu bar icon on macOS) shows "中" or "E" by the current language. When false it
 # always shows the imetap logo.

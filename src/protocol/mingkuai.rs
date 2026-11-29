@@ -1,8 +1,8 @@
 //! The wire format of the Mingkuai server (`mingkuaid`), for reading and setting its
 //! Chinese/English mode.
 //!
-//! The support is hidden: it is on only when `mingkuai_integrate.enabled` is true in
-//! `config.toml`. When it is off, Mingkuai counts as an unknown input method.
+//! The support is on only when `mingkuai_integrate.enabled` is true in `config.toml`. When it is
+//! off, Mingkuai counts as an unknown input method.
 //!
 //! ```text
 //! message : length u32 little-endian | that many bytes of JSON

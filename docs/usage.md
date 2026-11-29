@@ -4,7 +4,7 @@
 imetap daemon run [--debug]        run the background process in this terminal
 imetap daemon start | stop         manage the background process
 imetap daemon reload               read the configuration file again
-imetap switch im us|pinyin|doubao  switch input method (shuangpin on macOS)
+imetap switch im us|pinyin|doubao|mingkuai  switch input method (shuangpin on macOS)
 imetap switch lang                 toggle Chinese/English
 imetap status [-v]                 process, login item and current input method
 imetap autostart enable [--debug] | disable | status
@@ -12,6 +12,8 @@ imetap paths                       configuration file, debug log and background 
 imetap init                        write the default configuration file
 imetap config edit [--gui]         open the configuration file in $EDITOR (or the default editor)
 ```
+
+`mingkuai` works only when `mingkuai_integrate` is on in the configuration (see [Configuration](configuration.md)).
 
 There are two programs. `imetap` is the command line. `imetapd` is the background process that `imetap daemon start` and the login entry launch (on Windows it has no console window).
 

@@ -40,9 +40,9 @@ Rules that the code depends on:
 - Colours in `config.toml` are names, never RGB.
 - Slow work (UI Automation, pipes, `SendInput`) never runs on the Windows message thread, and the hook procedures stay trivial.
 
-Hidden Mingkuai support:
+Mingkuai support:
 
-- Mingkuai is the user's own input method, with the server `mingkuaid`. Keep it out of `docs/`, the README, `config.example.toml` and help text.
+- Mingkuai is a special input method that is deeply integrated with imetap, with the server `mingkuaid`. It is documented like the others (README, `docs/`, `config.example.toml`, help text).
 - It is off unless `config.toml` has `[mingkuai_integrate]` with `enabled = true` (which also takes `hotkey`, `color` and `label`). When it is off, Mingkuai is `Ime::Other`.
 - The protocol is described in the doc comment of `src/protocol/mingkuai.rs`. The I/O is in `win/mingkuai.rs` (named pipe) and `mac/mingkuai.rs` (Unix socket), and both `app.rs` files run `protocol::mingkuai::keep_watching` on a thread of its own to follow its mode, since a change inside Mingkuai causes no system event.
 

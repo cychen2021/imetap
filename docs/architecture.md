@@ -25,6 +25,7 @@ treeView-beta
             reminder.rs ## shows the HUD again after idling or a long stay in one window
         protocol/
             doubao.rs ## builds and parses Doubao's pipe messages
+            mingkuai.rs ## builds and parses Mingkuai's messages, and keeps watching its mode
         win/
             mod.rs ## Engine: reads and changes the input method state
             app.rs ## the message loop and the worker thread
@@ -36,6 +37,7 @@ treeView-beta
             ime_hotkey.rs ## toggles Pinyin's mode with the system hotkey
             uia.rs ## reads Pinyin's mode and finds text fields with UI Automation
             doubao.rs ## reads and sets Doubao's mode
+            mingkuai.rs ## reads and sets Mingkuai's mode
             pipe.rs ## the named pipe client
             autostart.rs ## the login entry in the registry
         mac/
@@ -46,6 +48,7 @@ treeView-beta
             tray.rs ## the menu bar icon
             hud.rs ## draws the HUD
             ime.rs ## which input source is which, and the last Chinese one
+            mingkuai.rs ## reads and sets Mingkuai's mode over a Unix socket
             ffi.rs ## the C and Objective-C bindings, and all the unsafe code
             autostart.rs ## the login item, a LaunchAgent plist
 ```

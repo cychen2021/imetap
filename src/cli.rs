@@ -83,7 +83,7 @@ enum DaemonAction {
 
 #[derive(Subcommand)]
 enum SwitchAction {
-    /// Switch the input method: us, pinyin, doubao (Windows), shuangpin (macOS).
+    /// Switch the input method: us, pinyin (Windows), doubao, shuangpin (macOS), or mingkuai (when `mingkuai_integrate` is on).
     Im { ime: String },
     /// Toggle Chinese/English in the current input method.
     Lang,
@@ -113,7 +113,7 @@ enum ConfigAction {
     },
 }
 
-/// Reads the settings that every command needs: the hidden Mingkuai support and the list of
+/// Reads the settings that every command needs: the Mingkuai support and the list of
 /// enabled input methods. A broken config leaves them at their defaults here, because `daemon run`
 /// and `daemon reload` report the error.
 fn read_global_settings() {
