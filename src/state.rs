@@ -380,7 +380,7 @@ impl HudRule {
 
     /// Takes a new reading of the state and decides whether the HUD shows.
     ///
-    /// - Asked: it always shows, and a pending showing is dropped.
+    /// - Asked: it always shows.
     /// - The reminder: it shows.
     /// - A change without a text field rule: it shows when the state differs from the last one,
     ///   except for the very first reading.
@@ -393,7 +393,8 @@ impl HudRule {
     ///   HUD is on screen or went away less than [`ONSET_QUIET_MS`] ago. Both on one key show once.
     ///
     /// With `hud.quiet`, the passive showings (a change and the reminder) do not show but become
-    /// pending for the window, until a typing key there or a reading in another window.
+    /// pending for the window, until a typing key there, a reading in another window, or any other
+    /// showing.
     pub fn read(&mut self, now: Snapshot, reading: Reading) -> Decision {
         let changed = self.last != Some(now);
         let first = self.last.is_none();
@@ -401,7 +402,6 @@ impl HudRule {
         let show = match reading {
             Reading::Asked => {
                 self.last_text = Some(now);
-                self.pending = None;
                 true
             }
             Reading::Reminder => {
@@ -435,6 +435,10 @@ impl HudRule {
             }
         };
         let passive = matches!(reading, Reading::Changed { .. } | Reading::Reminder);
+        if show && !passive {
+            // A showing at once, such as a new mode of Mingkuai, shows what a pending one would.
+            self.pending = None;
+        }
         if show && passive && self.quiet {
             self.pending = Some(self.window);
             return Decision {
@@ -564,10 +568,15 @@ mod tests {
         rule.shown(2500);
         assert!(rule.read(zh, typed(true, 3000)).show);
         assert!(!rule.read(zh, typed(true, 3100)).show);
-        // Asking shows at once and drops what waits.
+        // Asking shows at once and drops what waits, and so does a new mode of Mingkuai.
         rule.focus(5);
         rule.read(en, changed);
         assert!(rule.read(en, Reading::Asked).show);
+        assert!(!rule.pending());
+        rule.read(Snapshot::new(Ime::Mingkuai, Some(true)), changed);
+        assert!(rule.pending());
+        let mk_en = Snapshot::new(Ime::Mingkuai, Some(false));
+        assert!(rule.read(mk_en, Reading::MingkuaiMode).show);
         assert!(!rule.pending());
     }
 
