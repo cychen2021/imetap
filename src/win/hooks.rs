@@ -19,8 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::app::{
-    TIMER_HOLD, WM_ONSET, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY,
-    WM_TRIPLE_TAP,
+    TIMER_HOLD, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY, WM_TRIPLE_TAP,
+    WM_TYPED,
 };
 use crate::config::Config;
 use crate::hud::reminder::{Reminder, now_ms};
@@ -70,6 +70,9 @@ thread_local! {
     pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
     /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`).
     static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
+    /// A passive showing waits for the next typing key (`hud.quiet`). The window sets it after
+    /// each reading.
+    pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
     /// `None` when telemetry is off.
     static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
     /// Telemetry events waiting for the window, which hands them to the worker.
@@ -111,7 +114,13 @@ impl Hooks {
                     *o.borrow_mut() = Some(HudOnset::new(config.hud.typing_pause_secs, now));
                 });
             }
-            if config.tap.enabled || config.reminder.enabled || wait_for_text || telemetry || onset
+            let quiet = config.hud.enabled && config.hud.quiet;
+            if config.tap.enabled
+                || config.reminder.enabled
+                || wait_for_text
+                || telemetry
+                || onset
+                || quiet
             {
                 keyboard =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance), 0).ok();
@@ -221,11 +230,36 @@ fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
     }
 }
 
-/// Feeds the typing onsets of the HUD, when they are on, and asks the window to show the HUD on
-/// one.
-fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) {
-    if HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update)) {
-        post_main(WM_ONSET);
+/// Feeds the typing onsets of the HUD, when they are on. Returns true for an onset that shows the
+/// HUD.
+fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
+    HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update))
+}
+
+/// Handles a key press for the HUD: a typing onset (`hud.on_typing_onset`), or a typing key while
+/// a showing waits for one (`hud.quiet`), asks the window to read the state, once for both.
+fn hud_key(vk: u32, now: u64) {
+    let pending = HUD_PENDING.with(Cell::get);
+    if !pending && HUD_ONSET.with(|o| o.borrow().is_none()) {
+        return;
+    }
+    let press = hud_press(vk);
+    let onset = hud_onset(|o| o.key(press, now));
+    let typed = press == Press::Typing && pending;
+    if onset || typed {
+        // Further keys need not ask until the window has read the state.
+        HUD_PENDING.with(|p| p.set(false));
+        let hwnd = MAIN.with(Cell::get);
+        // SAFETY: posting to the main window. Failure just means it is gone.
+        unsafe {
+            PostMessageW(
+                Some(HWND(hwnd as *mut _)),
+                WM_TYPED,
+                WPARAM(onset as usize),
+                LPARAM(0),
+            )
+            .ok()
+        };
     }
 }
 
@@ -340,7 +374,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
         if !injected && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
             telemetry(|t| t.key(telemetry_key(info.vkCode), info.time as u64));
-            hud_onset(|o| o.key(hud_press(info.vkCode), info.time as u64));
+            hud_key(info.vkCode, info.time as u64);
         }
         if !injected && TAP_ENABLED.with(Cell::get) {
             // `time` is the event's own timestamp in ms, so a delayed hook call does not skew taps.

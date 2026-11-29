@@ -12,7 +12,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSStatusItem};
 use objc2_foundation::MainThreadMarker;
 
 use super::ffi::{self, Timer};
-use super::hooks::{self, HOTKEYS, RETYPE_ENABLED, TAP, start_event_tap};
+use super::hooks::{self, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap};
 use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
 use super::{
     Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
@@ -86,7 +86,11 @@ pub fn run(config: Config) -> Result<()> {
     let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
     let hud = Hud::new(mtm, 1.0);
     let tag = Hud::new(mtm, MINI_SCALE);
-    let rule = HudRule::new(config.hud.on_window_switch, config.hud.visible_ms());
+    let rule = HudRule::new(
+        config.hud.on_window_switch,
+        config.hud.quiet,
+        config.hud.visible_ms(),
+    );
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             mtm,
@@ -178,7 +182,10 @@ fn act(action: Action) {
 /// is English (unless the language indicator is off). Returns whether the HUD shows.
 fn read_state(state: &mut State, snapshot: Snapshot, reading: Reading) -> bool {
     let was_english = state.rule.last().map(is_english);
+    // macOS tells of no window changes inside an app, so a pending showing belongs to the app.
+    state.rule.focus(ffi::frontmost_pid());
     let decision = state.rule.read(snapshot, reading);
+    HUD_PENDING.with(|p| p.set(state.rule.pending()));
     let english = is_english(snapshot);
     if state.config.tray.lang_indicator && was_english != Some(english) {
         tray::show_lang(&state.status_item, state.mtm, english);
@@ -218,10 +225,13 @@ fn spawn_mingkuai_watcher() {
     });
 }
 
-/// Runs on the main thread after a typing onset of the HUD (`hud.on_typing_onset`). Shows the
-/// HUD unless it showed just before.
-pub fn typing_onset() {
-    probe(Reading::Onset { now_ms: now_ms() });
+/// Runs on the main thread after a typing key that may show the HUD: a typing onset
+/// (`hud.on_typing_onset`) when `onset`, or a key while a showing waits for one (`hud.quiet`).
+pub fn typed_key(onset: bool) {
+    probe(Reading::Typed {
+        onset,
+        now_ms: now_ms(),
+    });
 }
 
 /// Runs on the main thread after the mode of Mingkuai changed. Shows the HUD if Mingkuai is the
@@ -232,7 +242,7 @@ fn mingkuai_mode_changed() {
 
 fn probe_timer_fired() {
     probe(if REMIND_PENDING.replace(false) {
-        Reading::Asked
+        Reading::Reminder
     } else {
         Reading::Changed { text_field: None }
     });

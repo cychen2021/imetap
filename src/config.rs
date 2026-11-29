@@ -155,6 +155,9 @@ pub struct HudConfig {
     pub on_typing_onset: bool,
     /// The pause for `on_typing_onset`, in seconds.
     pub typing_pause_secs: u64,
+    /// Passive showings (the window switch and the reminder) wait for the next typing key in their
+    /// window, and are dropped when the focus leaves it first.
+    pub quiet: bool,
     /// How long it stays fully visible, in milliseconds.
     pub duration_ms: u64,
     /// How long it takes to fade in, in milliseconds. 0 for none.
@@ -301,6 +304,7 @@ impl Default for HudConfig {
             wait_for_text_field: true,
             on_typing_onset: false,
             typing_pause_secs: 5,
+            quiet: false,
             duration_ms: 1500,
             fade_in_ms: 350,
             fade_out_ms: 250,

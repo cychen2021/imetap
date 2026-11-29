@@ -8,7 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, typing_onset};
+use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, typed_key};
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
 use crate::hud::reminder::now_ms;
@@ -56,6 +56,9 @@ thread_local! {
     /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`). On the clock of
     /// `now_ms`, like telemetry.
     static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
+    /// A passive showing waits for the next typing key (`hud.quiet`). The main thread sets it
+    /// after each reading.
+    pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
     /// When the last double tap, or the first tap of one, was recognised, on the clock of `now_ms`.
     static LAST_TAP_AT: Cell<u64> = const { Cell::new(0) };
 }
@@ -179,7 +182,7 @@ fn on_event(event: &TapEvent) -> bool {
                 TRAILING.with(|t| t.set(Some((code as u16, flags))));
             }
             telemetry(|t| t.key(telemetry_key(code, flags), now_ms()));
-            hud_onset(|o| o.key(hud_press(code, flags), now_ms()));
+            hud_key(code, flags);
             on_tap(tap);
             if let Some(ime) = hit {
                 act_later(Action::Set(ime));
@@ -257,11 +260,26 @@ fn hud_press(code: i64, flags: u64) -> Press {
     }
 }
 
-/// Feeds the typing onsets of the HUD, when they are on, and shows the HUD on one once the tap
-/// callback returns.
-fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) {
-    if HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update)) {
-        ffi::run_on_main(typing_onset);
+/// Feeds the typing onsets of the HUD, when they are on. Returns true for an onset that shows the
+/// HUD.
+fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
+    HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update))
+}
+
+/// Handles a key press for the HUD: a typing onset (`hud.on_typing_onset`), or a typing key while
+/// a showing waits for one (`hud.quiet`), reads the state once the tap callback returns, once for
+/// both.
+fn hud_key(code: i64, flags: u64) {
+    let pending = HUD_PENDING.with(Cell::get);
+    if !pending && HUD_ONSET.with(|o| o.borrow().is_none()) {
+        return;
+    }
+    let press = hud_press(code, flags);
+    let onset = hud_onset(|o| o.key(press, now_ms()));
+    if onset || (press == Press::Typing && pending) {
+        // Further keys need not ask until the main thread has read the state.
+        HUD_PENDING.with(|p| p.set(false));
+        ffi::run_on_main(move || typed_key(onset));
     }
 }
 

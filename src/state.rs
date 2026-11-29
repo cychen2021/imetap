@@ -293,15 +293,19 @@ impl fmt::Display for Snapshot {
 /// What made imetap read the state, for [`HudRule::read`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
-    /// The user asked to see it: a hotkey, a double or triple tap, or the reminder.
+    /// The user asked to see it: a hotkey, a double or triple tap, or the menu bar or tray icon.
     Asked,
+    /// The reminder (`[reminder]`) is due.
+    Reminder,
     /// The focus or the input method changed. `text_field` says whether the focus is in a text
     /// field when the HUD waits for one (`hud.wait_for_text_field`), and is `None` otherwise.
     Changed { text_field: Option<bool> },
     /// Mingkuai reported a new mode.
     MingkuaiMode,
-    /// A typing onset (`hud.on_typing_onset`), at `now_ms`.
-    Onset { now_ms: u64 },
+    /// A key that types, at `now_ms`, which is a typing onset (`hud.on_typing_onset`) when
+    /// `onset`. It comes for an onset, and for any typing key while a showing is pending
+    /// (`hud.quiet`).
+    Typed { onset: bool, now_ms: u64 },
 }
 
 /// What [`HudRule::read`] decided.
@@ -313,12 +317,19 @@ pub struct Decision {
     pub show: bool,
 }
 
-/// When the HUD shows, the same on both platforms. It remembers the last state read, and the state
-/// the last time the focus was in a text field.
+/// When the HUD shows, the same on both platforms. It remembers the last state read, the state the
+/// last time the focus was in a text field, and with `hud.quiet` the window where a passive showing
+/// waits for typing.
 #[derive(Debug, Default)]
 pub struct HudRule {
     /// Show the HUD when the state changes without being asked (`hud.on_window_switch`).
     on_window_switch: bool,
+    /// Passive showings wait for typing (`hud.quiet`).
+    quiet: bool,
+    /// The window of the last reading, as the platform names it.
+    window: u64,
+    /// The window where a passive showing waits for a typing key.
+    pending: Option<u64>,
     last: Option<Snapshot>,
     last_text: Option<Snapshot>,
     /// How long a showing is on screen, in milliseconds.
@@ -332,13 +343,29 @@ pub struct HudRule {
 pub const ONSET_QUIET_MS: u64 = 2000;
 
 impl HudRule {
-    /// The rule with `hud.on_window_switch`, for showings that are on screen for `visible_ms`.
-    pub fn new(on_window_switch: bool, visible_ms: u64) -> HudRule {
+    /// The rule with `hud.on_window_switch` and `hud.quiet`, for showings that are on screen for
+    /// `visible_ms`.
+    pub fn new(on_window_switch: bool, quiet: bool, visible_ms: u64) -> HudRule {
         HudRule {
             on_window_switch,
+            quiet,
             visible_ms,
             ..HudRule::default()
         }
+    }
+
+    /// Records the window that has the focus, before a reading. A showing pending for another
+    /// window is dropped.
+    pub fn focus(&mut self, window: u64) {
+        self.window = window;
+        if self.pending.is_some_and(|pending| pending != window) {
+            self.pending = None;
+        }
+    }
+
+    /// Whether a passive showing waits for typing, so typing keys must be read.
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// Records that the HUD showed at `now_ms`.
@@ -353,7 +380,8 @@ impl HudRule {
 
     /// Takes a new reading of the state and decides whether the HUD shows.
     ///
-    /// - Asked: it always shows.
+    /// - Asked: it always shows, and a pending showing is dropped.
+    /// - The reminder: it shows.
     /// - A change without a text field rule: it shows when the state differs from the last one,
     ///   except for the very first reading.
     /// - A change when only text fields count: outside a text field nothing shows and the state
@@ -361,14 +389,22 @@ impl HudRule {
     ///   no change. Inside one, the HUD shows when the state differs from the last text field.
     /// - A new mode of Mingkuai: it shows when Mingkuai is the active input method and the state
     ///   changed.
-    /// - A typing onset: it shows, unless the HUD is on screen or went away less than
-    ///   [`ONSET_QUIET_MS`] ago.
+    /// - A typing key: a showing pending for the window shows. A typing onset shows too, unless the
+    ///   HUD is on screen or went away less than [`ONSET_QUIET_MS`] ago. Both on one key show once.
+    ///
+    /// With `hud.quiet`, the passive showings (a change and the reminder) do not show but become
+    /// pending for the window, until a typing key there or a reading in another window.
     pub fn read(&mut self, now: Snapshot, reading: Reading) -> Decision {
         let changed = self.last != Some(now);
         let first = self.last.is_none();
         self.last = Some(now);
         let show = match reading {
             Reading::Asked => {
+                self.last_text = Some(now);
+                self.pending = None;
+                true
+            }
+            Reading::Reminder => {
                 self.last_text = Some(now);
                 true
             }
@@ -384,18 +420,28 @@ impl HudRule {
                 due && self.on_window_switch
             }
             Reading::MingkuaiMode => changed && now.ime == Ime::Mingkuai,
-            Reading::Onset { now_ms } => {
-                let due = self
+            Reading::Typed { onset, now_ms } => {
+                let due = self.pending.take().is_some();
+                let recent = self
                     .shown_at
-                    .is_none_or(|at| now_ms >= at + self.visible_ms + ONSET_QUIET_MS);
+                    .is_some_and(|at| now_ms < at + self.visible_ms + ONSET_QUIET_MS);
+                let show = due || (onset && !recent);
                 // Typing goes into a text field, and its state now shows, so a window switch
                 // reading of the same field that is still on its way shows nothing more.
-                if due {
+                if show {
                     self.last_text = Some(now);
                 }
-                due
+                show
             }
         };
+        let passive = matches!(reading, Reading::Changed { .. } | Reading::Reminder);
+        if show && passive && self.quiet {
+            self.pending = Some(self.window);
+            return Decision {
+                changed,
+                show: false,
+            };
+        }
         Decision { changed, show }
     }
 }
@@ -430,7 +476,7 @@ mod tests {
         let zh = Snapshot::new(Ime::Doubao, Some(true));
         let en = Snapshot::new(Ime::Us, None);
         let changed = Reading::Changed { text_field: None };
-        let mut rule = HudRule::new(true, 2000);
+        let mut rule = HudRule::new(true, false, 2000);
         // The first reading is no change worth showing, but asking always shows.
         assert_eq!(
             rule.read(zh, changed),
@@ -461,7 +507,7 @@ mod tests {
             }
         );
         // With `on_window_switch` off, only asking shows.
-        let mut rule = HudRule::new(false, 2000);
+        let mut rule = HudRule::new(false, false, 2000);
         rule.read(zh, changed);
         assert!(!rule.read(en, changed).show);
         assert!(rule.read(en, Reading::Asked).show);
@@ -474,13 +520,16 @@ mod tests {
         assert!(rule.read(mk_en, Reading::MingkuaiMode).show);
         // A typing onset shows, but not while a showing is on screen or just after it. It sets the
         // text field baseline, so a late window switch reading of the same field shows nothing.
-        let onset = |now_ms| Reading::Onset { now_ms };
+        let onset = |now_ms| Reading::Typed {
+            onset: true,
+            now_ms,
+        };
         assert!(rule.read(en, onset(1000)).show);
         rule.shown(10_000);
         assert!(!rule.read(en, onset(11_000)).show);
         assert!(!rule.read(en, onset(13_999)).show);
         assert!(rule.read(en, onset(14_000)).show);
-        let mut rule = HudRule::new(true, 2000);
+        let mut rule = HudRule::new(true, false, 2000);
         let text = Reading::Changed {
             text_field: Some(true),
         };
@@ -490,13 +539,46 @@ mod tests {
     }
 
     #[test]
+    fn quiet_passive_showings_wait_for_typing_in_their_window() {
+        let zh = Snapshot::new(Ime::Doubao, Some(true));
+        let en = Snapshot::new(Ime::Us, None);
+        let changed = Reading::Changed { text_field: None };
+        let typed = |onset, now_ms| Reading::Typed { onset, now_ms };
+        let mut rule = HudRule::new(true, true, 2000);
+        rule.focus(1);
+        rule.read(zh, changed);
+        // A window switch to another state waits, and the first key typed there shows it, once.
+        rule.focus(2);
+        assert!(!rule.read(en, changed).show);
+        assert!(rule.pending());
+        assert!(rule.read(en, typed(false, 1000)).show);
+        assert!(!rule.read(en, typed(false, 1100)).show);
+        // Passing through a window without typing shows nothing.
+        rule.focus(3);
+        assert!(!rule.read(zh, changed).show);
+        rule.focus(4);
+        assert!(!rule.pending());
+        assert!(!rule.read(zh, typed(false, 2000)).show);
+        // The reminder waits too, and a pending showing and an onset on one key show once.
+        assert!(!rule.read(zh, Reading::Reminder).show);
+        rule.shown(2500);
+        assert!(rule.read(zh, typed(true, 3000)).show);
+        assert!(!rule.read(zh, typed(true, 3100)).show);
+        // Asking shows at once and drops what waits.
+        rule.focus(5);
+        rule.read(en, changed);
+        assert!(rule.read(en, Reading::Asked).show);
+        assert!(!rule.pending());
+    }
+
+    #[test]
     fn only_text_fields_count_for_window_switch_huds() {
         let zh = Snapshot::new(Ime::Doubao, Some(true));
         let en = Snapshot::new(Ime::Us, None);
         let text = |in_text_field| Reading::Changed {
             text_field: Some(in_text_field),
         };
-        let mut rule = HudRule::new(true, 2000);
+        let mut rule = HudRule::new(true, false, 2000);
         // The first reading in a text field only sets the baseline.
         assert!(!rule.read(zh, text(true)).show);
         // A Chinese text box, then a window without a text field, then the Chinese text box again.
