@@ -5,8 +5,10 @@
 //! hook can never collide with a borrow of it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, PostMessageW, SetTimer,
@@ -14,18 +16,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
 };
 
-use super::app::{TIMER_HOLD, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TRIPLE_TAP};
+use super::app::{
+    TIMER_HOLD, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY, WM_TRIPLE_TAP,
+};
 use crate::config::Config;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::input::hold::{HeldKey, KeyHold};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
+use crate::telemetry::{self, Telemetry};
 
 /// The longest keys are held back. A retype reads the focus and the mode first, so it takes longer
 /// than a plain toggle.
 const HOLD_TIMEOUT_MS: u32 = 1500;
 
 const VK_BACK: u32 = 0x08;
+const VK_ESCAPE: u32 = 0x1B;
+/// The most telemetry events that wait for the window. More are dropped.
+const TELEMETRY_QUEUE: usize = 16;
 const VK_LCONTROL: u32 = 0xA2;
 const VK_RCONTROL: u32 = 0xA3;
 /// Shift, Alt and Win, left and right.
@@ -50,6 +58,13 @@ thread_local! {
     /// The letters typed since the last break, which a double tap retypes. Never logged.
     pub static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
     pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
+    /// `None` when telemetry is off.
+    static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
+    /// Telemetry events waiting for the window, which hands them to the worker.
+    pub static TELEMETRY_EVENTS: RefCell<VecDeque<telemetry::Event>> =
+        RefCell::new(VecDeque::with_capacity(TELEMETRY_QUEUE));
+    /// When the second tap of the last double tap was released, in the hooks' clock.
+    static LAST_TAP_AT: Cell<u64> = const { Cell::new(0) };
     /// `None` when the reminder is off.
     pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
     /// The last check found focus outside a text field, so focus events, key presses and clicks
@@ -80,9 +95,9 @@ impl Hooks {
                 mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(instance), 0).ok();
             }
             let mut watched = vec![EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_IME_CHANGE];
-            // A focus change ends the run of letters to retype.
-            let retype = config.tap.enabled && config.tap.retype;
-            if config.hud.wait_for_text_field || retype {
+            // A focus change ends the run of letters to retype, and is a break for telemetry,
+            // which can be turned on while running.
+            if config.hud.wait_for_text_field || config.tap.enabled {
                 watched.push(EVENT_OBJECT_FOCUS);
             }
             let events = watched
@@ -162,6 +177,53 @@ fn retype(update: impl FnOnce(&mut Retype)) {
     }
 }
 
+/// Feeds telemetry, when it is on, and queues what it reports for the window.
+fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
+    let event = TELEMETRY.with(|t| t.borrow_mut().as_mut().and_then(update));
+    if let Some(event) = event {
+        let queued = TELEMETRY_EVENTS.with(|q| {
+            let mut q = q.borrow_mut();
+            let room = q.len() < TELEMETRY_QUEUE;
+            if room {
+                q.push_back(event);
+            }
+            room
+        });
+        if queued {
+            post_main(WM_TELEMETRY);
+        }
+    }
+}
+
+/// Sorts a key press for telemetry.
+fn telemetry_key(vk: u32) -> telemetry::Key {
+    match vk {
+        0x41..=0x5A => telemetry::Key::Letter,
+        VK_BACK => telemetry::Key::Backspace,
+        VK_ESCAPE => telemetry::Key::Esc,
+        VK_LCONTROL | VK_RCONTROL => telemetry::Key::Ctrl,
+        _ => telemetry::Key::Other,
+    }
+}
+
+/// Turns telemetry on or off. `idle_secs` is the reminder's idle threshold.
+pub fn set_telemetry(on: bool, idle_secs: u64) {
+    // SAFETY: reading the tick count has no preconditions. It is the clock of the hooks' events.
+    let now = unsafe { GetTickCount() } as u64;
+    TELEMETRY.with(|t| *t.borrow_mut() = on.then(|| Telemetry::new(idle_secs, now)));
+}
+
+/// Whether telemetry is on.
+pub fn telemetry_enabled() -> bool {
+    TELEMETRY.with(|t| t.borrow().is_some())
+}
+
+/// Feeds the double tap that is toggling now, and whether it retypes letters.
+pub fn telemetry_double_tap(retyped: bool) {
+    let at = LAST_TAP_AT.with(Cell::get);
+    telemetry(|t| t.double_tap(retyped, at));
+}
+
 /// Hands a recognised tap to the window procedure.
 fn post_tap(tap: Tap) {
     match tap {
@@ -238,6 +300,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     r.key(typed, now);
                 }
             });
+            if matches!(tap, Tap::Pending | Tap::Double) {
+                LAST_TAP_AT.with(|t| t.set(now));
+            }
+            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                telemetry(|t| t.key(telemetry_key(info.vkCode), now));
+            }
             // A key typed while a double tap is being applied waits for it. This runs before
             // `post_tap`, so the Ctrl release that completes the double tap itself goes through.
             let held = HOLD.with(|h| {
@@ -264,6 +332,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         if info.flags & LLMHF_INJECTED == 0 {
             note_activity();
+            telemetry(|t| {
+                t.mouse(info.time as u64);
+                None
+            });
         }
         if matches!(
             wparam.0 as u32,
@@ -277,6 +349,13 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             retype(|r| {
                 r.tap(tap, info.time as u64);
                 r.clear();
+            });
+            if matches!(tap, Tap::Pending | Tap::Double) {
+                LAST_TAP_AT.with(|t| t.set(info.time as u64));
+            }
+            telemetry(|t| {
+                t.click(info.time as u64);
+                None
             });
             post_tap(tap);
         }
@@ -292,10 +371,14 @@ unsafe extern "system" fn win_event_proc(
     _: i32,
     _: i32,
     _: u32,
-    _: u32,
+    time: u32,
 ) {
     if matches!(event, EVENT_OBJECT_FOCUS | EVENT_SYSTEM_FOREGROUND) {
         retype(Retype::clear);
+        telemetry(|t| {
+            t.focus(event == EVENT_SYSTEM_FOREGROUND, time as u64);
+            None
+        });
     }
     if event == EVENT_OBJECT_FOCUS {
         // Only interesting while the HUD waits for a text field. Focus moves all the time.
