@@ -210,8 +210,6 @@ impl Hud {
 /// Where the tag goes for a text caret, in Cocoa screen coordinates (its bottom-left corner).
 /// `caret` is in the coordinates of Accessibility: points from the top-left corner of the primary
 /// screen, with y growing downwards. `None` when the caret is on no screen or is bogus.
-// TODO(mac-test): test on a Mac that the tag sits below and right of the caret on a second screen,
-// above or below the primary one, and near the screen edges and the Dock.
 pub fn tag_origin(mtm: MainThreadMarker, caret: ScreenRect) -> Option<NSPoint> {
     let screens = NSScreen::screens(mtm);
     // Cocoa measures y upwards from the bottom of the primary screen, Accessibility downwards

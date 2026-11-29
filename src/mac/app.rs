@@ -350,8 +350,6 @@ pub fn log_telemetry(event: Event) {
 }
 
 /// Shows the HUD, unless it is off, and starts its fade.
-// TODO(mac-test): test `hud.position = "adhere"` on a Mac: the tag shows at the caret, fades
-// like the box, never takes the focus, and the box shows when there is no caret.
 fn show_hud(state: &mut State, snapshot: Snapshot) {
     if !state.config.hud.enabled {
         return;

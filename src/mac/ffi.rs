@@ -408,8 +408,6 @@ fn ax_bounds(element: CFTypeRef, range: CFRange) -> Option<CGRect> {
 /// `kAXBoundsForRangeParameterizedAttribute`, in points from the top-left corner of the primary
 /// screen. A bare caret often has bounds with no height, so the character before it stands in and
 /// the caret is its right edge. `None` when the focused element has no text or does not answer.
-// TODO(mac-test): test on a Mac which apps give a caret (TextEdit, Safari, Chrome, Firefox, VS Code,
-// Terminal, Word), and that a hung app does not stall the main run loop.
 pub fn focused_caret() -> Option<ScreenRect> {
     // SAFETY: the system-wide element is ours and released by `Owned`.
     let system = Owned(unsafe { AXUIElementCreateSystemWide() });
