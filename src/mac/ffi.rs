@@ -135,6 +135,22 @@ unsafe extern "C" {
     fn CFRunLoopTimerInvalidate(timer: CFRunLoopTimerRef);
     fn CFAbsoluteTimeGetCurrent() -> f64;
 
+    /// The type of the dispatch sources that watch a signal.
+    static _dispatch_source_type_signal: c_void;
+    fn dispatch_source_create(
+        kind: *const c_void,
+        handle: usize,
+        mask: usize,
+        queue: *const c_void,
+    ) -> *mut c_void;
+    fn dispatch_set_context(object: *mut c_void, context: *mut c_void);
+    fn dispatch_source_set_event_handler_f(
+        source: *mut c_void,
+        handler: extern "C" fn(*mut c_void),
+    );
+    fn dispatch_resume(object: *mut c_void);
+    fn signal(signal: i32, handler: usize) -> usize;
+
     fn CFNotificationCenterGetDistributedCenter() -> *const c_void;
     fn CFNotificationCenterAddObserver(
         center: *const c_void,
@@ -509,6 +525,39 @@ pub fn run_on_main(job: impl FnOnce() + Send + 'static) {
     unsafe { dispatch_async_f(&raw const _dispatch_main_q, context, run) };
 }
 
+/// `SIGUSR1` on macOS.
+pub const SIGUSR1: i32 = 30;
+/// `SIG_IGN`, the handler that ignores a signal.
+const SIG_IGN: usize = 1;
+
+/// Calls `handler` on the main thread whenever the process receives `signal_number`, which then no
+/// longer takes its default action (for `SIGUSR1`, ending the process).
+pub fn on_signal(signal_number: i32, handler: fn()) {
+    extern "C" fn fired(context: *mut c_void) {
+        // SAFETY: `context` is the `fn()` that `on_signal` set as the source's context.
+        let handler = unsafe { mem::transmute::<*mut c_void, fn()>(context) };
+        handler();
+    }
+    // SAFETY: ignoring the signal lets the dispatch source see it instead. The source watches the
+    // signal on the main queue. Its context is a function pointer, which lives for the whole
+    // program, and the source is never released, so it watches for the whole process.
+    unsafe {
+        signal(signal_number, SIG_IGN);
+        let source = dispatch_source_create(
+            &raw const _dispatch_source_type_signal,
+            signal_number as usize,
+            0,
+            &raw const _dispatch_main_q,
+        );
+        if source.is_null() {
+            return;
+        }
+        dispatch_set_context(source, handler as *mut c_void);
+        dispatch_source_set_event_handler_f(source, fired);
+        dispatch_resume(source);
+    }
+}
+
 // ---- notifications -----------------------------------------------------------------------------
 
 extern "C" fn notified(
@@ -558,6 +607,15 @@ pub fn on_app_activation(handler: fn()) {
 }
 
 // ---- AppKit ------------------------------------------------------------------------------------
+
+/// The executable name of the frontmost application, or an empty string when there is none.
+pub fn frontmost_exe() -> String {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| app.executableURL())
+        .and_then(|url| url.lastPathComponent())
+        .map_or_else(String::new, |name| name.to_string())
+}
 
 define_class!(
     /// The target of a menu item made by `menu_item`: calls the item's handler.
