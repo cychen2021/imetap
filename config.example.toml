@@ -47,6 +47,10 @@ wait_for_text_field = true
 # while the HUD is on screen or within 2 seconds after it went away.
 on_typing_onset = false
 typing_pause_secs = 5
+# The window switch showing and the reminder wait for the next key you type in that window, and are
+# dropped when you leave the window first, so passing through windows shows nothing. Hotkeys, Ctrl
+# taps and typing onsets still show at once.
+quiet = false
 # How long it stays fully visible, in milliseconds.
 duration_ms = 1500
 # How long it takes to fade in and to fade out, in milliseconds. 0 for none.

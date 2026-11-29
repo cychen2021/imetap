@@ -758,6 +758,13 @@ pub fn on_app_activation(handler: fn()) {
 
 // ---- AppKit ------------------------------------------------------------------------------------
 
+/// The process ID of the frontmost application, or 0 when there is none.
+pub fn frontmost_pid() -> u64 {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map_or(0, |app| app.processIdentifier() as u64)
+}
+
 /// The executable name of the frontmost application, or an empty string when there is none.
 pub fn frontmost_exe() -> String {
     NSWorkspace::sharedWorkspace()
