@@ -24,7 +24,7 @@ hold_input = true
 # from Chinese to English the composition is cancelled with Esc, from English to Chinese the letters
 # are erased with Backspace, and then they are typed again. A run ends at any other key, a click, a
 # focus change or a pause of over 3 seconds, and holds at most 32 letters. Off in password fields.
-# Windows only.
+# On macOS the double tap swaps the input source, so "mode" means the US or the Chinese source.
 retype = true
 
 [hotkeys]

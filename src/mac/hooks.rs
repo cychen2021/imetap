@@ -11,10 +11,17 @@ use std::cell::{Cell, RefCell};
 use super::app::{Action, REMINDER, act_later, note_activity};
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
+use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
 
 const KEYCODE_CTRL_LEFT: i64 = 59;
 const KEYCODE_CTRL_RIGHT: i64 = 62;
+const KEYCODE_DELETE: i64 = 51;
+/// The key codes of the letters A to Z on an ANSI keyboard (`kVK_ANSI_A` and so on). They name
+/// key positions, so a replay gives the same letters in any layout.
+const LETTER_KEYCODES: [i64; 26] = [
+    0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+];
 
 thread_local! {
     pub static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
@@ -25,6 +32,12 @@ thread_local! {
     static TRIPLE_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
     /// The listen-only tap that sees mouse movement, for the reminder.
     static ACTIVITY_TAP: Cell<Option<EventTap>> = const { Cell::new(None) };
+    /// The letters typed since the last break, which a double tap retypes. Never logged.
+    static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
+    pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
+    /// A key (code and flags) that resolved a waiting double tap and was held back, to be posted
+    /// after the retype.
+    static TRAILING: Cell<Option<(u16, u64)>> = const { Cell::new(None) };
     /// The Accessibility prompt has been shown, so retries check silently.
     static PROMPTED: Cell<bool> = const { Cell::new(false) };
 }
@@ -96,34 +109,107 @@ fn on_event(event: &TapEvent) -> bool {
     match event.kind {
         ffi::FLAGS_CHANGED => {
             if code == KEYCODE_CTRL_LEFT || code == KEYCODE_CTRL_RIGHT {
+                let down = flags & ffi::FLAG_CONTROL != 0;
                 let tap = TAP.with(|t| {
                     let mut t = t.borrow_mut();
-                    if flags & ffi::FLAG_CONTROL != 0 {
+                    if down {
                         t.key_down(Key::Ctrl, now)
                     } else {
                         t.key_up(Key::Ctrl, now)
                     }
                 });
+                retype(|r| {
+                    r.tap(tap, now);
+                    r.key(Typed::Ctrl { down }, now);
+                });
                 on_tap(tap);
             } else {
-                on_tap(TAP.with(|t| t.borrow_mut().key_down(Key::Other, now)));
+                let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
+                retype(|r| {
+                    r.tap(tap, now);
+                    r.key(Typed::Break, now);
+                });
+                on_tap(tap);
             }
         }
         ffi::KEY_DOWN => {
-            on_tap(TAP.with(|t| t.borrow_mut().key_down(Key::Other, now)));
+            let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
             let hit = HOTKEYS.with(|h| hotkeys::find(&h.borrow(), code, flags));
+            // macOS has no key hold. A key that resolves a waiting double tap would reach the app
+            // before the retype, so it is held back and posted after the retyped letters.
+            let mut held = false;
+            retype(|r| {
+                r.tap(tap, now);
+                held = tap == Tap::Double && hit.is_none() && r.has_taken();
+                r.key(typed(code, flags), now);
+            });
+            if held {
+                TRAILING.with(|t| t.set(Some((code as u16, flags))));
+            }
+            on_tap(tap);
             if let Some(ime) = hit {
                 act_later(Action::Set(ime));
                 // Swallow the shortcut so the frontmost app never sees it.
                 return false;
             }
+            if held {
+                return false;
+            }
         }
         ffi::LEFT_MOUSE_DOWN | ffi::RIGHT_MOUSE_DOWN | ffi::OTHER_MOUSE_DOWN => {
-            on_tap(TAP.with(|t| t.borrow_mut().pointer()))
+            let tap = TAP.with(|t| t.borrow_mut().pointer());
+            // A click may move the caret, so it ends the run of letters.
+            retype(|r| {
+                r.tap(tap, now);
+                r.clear();
+            });
+            on_tap(tap)
         }
         _ => {}
     }
     true
+}
+
+/// Sorts a key press for the run of letters to retype.
+fn typed(code: i64, flags: u64) -> Typed {
+    if flags & (ffi::FLAG_SHIFT | ffi::FLAG_ALT | ffi::FLAG_COMMAND) != 0 {
+        Typed::Break
+    } else if LETTER_KEYCODES.contains(&code) {
+        Typed::Letter(Letter {
+            vk: code as u32,
+            scan: 0,
+        })
+    } else if code == KEYCODE_DELETE {
+        Typed::Backspace
+    } else {
+        Typed::Break
+    }
+}
+
+/// Feeds the run of letters to retype, when that is on.
+fn retype(update: impl FnOnce(&mut Retype)) {
+    if RETYPE_ENABLED.with(Cell::get) {
+        RETYPE.with(|r| update(&mut r.borrow_mut()));
+    }
+}
+
+/// The frontmost app changed, which ends the run of letters.
+pub fn focus_changed() {
+    retype(Retype::clear);
+}
+
+/// The action of a double tap: retype the run of letters it took, or just toggle.
+fn toggle_action() -> Action {
+    let letters = RETYPE.with(|r| r.borrow_mut().take_for_toggle());
+    let trailing = TRAILING.with(Cell::take);
+    if letters.is_empty() && trailing.is_none() {
+        Action::Toggle
+    } else {
+        Action::Retype {
+            letters: Box::new(letters),
+            trailing,
+        }
+    }
 }
 
 /// Acts on a recognised tap: a double tap toggles, a triple tap shows the HUD, and a pending
@@ -139,7 +225,7 @@ fn on_tap(tap: Tap) {
             let timer = ffi::schedule(wait, triple_timer_fired);
             TRIPLE_TIMER.with(|t| t.set(Some(timer)));
         }
-        Tap::Double => act_later(Action::Toggle),
+        Tap::Double => act_later(toggle_action()),
         Tap::Triple => act_later(Action::Show),
     }
 }

@@ -103,6 +103,10 @@ unsafe extern "C" {
     fn CGEventGetFlags(event: CGEventRef) -> u64;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventGetTimestamp(event: CGEventRef) -> u64;
+    fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, down: bool) -> CGEventRef;
+    fn CGEventSetFlags(event: CGEventRef, flags: u64);
+    fn CGEventPost(tap: u32, event: CGEventRef);
+    fn IsSecureEventInputEnabled() -> bool;
 
     fn CFMachPortCreateRunLoopSource(
         allocator: *const c_void,
@@ -162,6 +166,8 @@ pub const OTHER_MOUSE_DRAGGED: u32 = 27;
 const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const FIELD_KEYCODE: u32 = 9;
+/// `kCGAnnotatedSessionEventTap`: where posted events enter after the session event taps.
+const ANNOTATED_SESSION_TAP: u32 = 2;
 
 pub const FLAG_SHIFT: u64 = 0x0002_0000;
 pub const FLAG_CONTROL: u64 = 0x0004_0000;
@@ -394,6 +400,32 @@ impl EventTap {
         // SAFETY: `self.0` is a live event tap, never released.
         unsafe { CGEventTapEnable(self.0, true) };
     }
+}
+
+/// Presses and releases a key with the given modifier flags. The events enter after the session
+/// event taps, so this process's own tap never sees them, and they reach the frontmost app even
+/// while the main thread is busy.
+pub fn post_key(keycode: u16, flags: u64) -> Result<()> {
+    for down in [true, false] {
+        // SAFETY: creates a keyboard event without a source. It is released below.
+        let event = unsafe { CGEventCreateKeyboardEvent(ptr::null(), keycode, down) };
+        if event.is_null() {
+            bail!("cannot create a key event");
+        }
+        // SAFETY: `event` is the live event created above, posted once and then released.
+        unsafe {
+            CGEventSetFlags(event, flags);
+            CGEventPost(ANNOTATED_SESSION_TAP, event);
+            CFRelease(event as CFTypeRef);
+        }
+    }
+    Ok(())
+}
+
+/// Whether secure input is on, which an app turns on while a password field has focus.
+pub fn secure_input() -> bool {
+    // SAFETY: a plain query without arguments.
+    unsafe { IsSecureEventInputEnabled() }
 }
 
 // ---- run loop and main queue -------------------------------------------------------------------
