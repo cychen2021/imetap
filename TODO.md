@@ -14,3 +14,14 @@ Run `imetap config set hud.position adhere`, start `imetapd --debug`, and read t
 - [ ] On a second screen (above, below or beside the primary one) it lands at the caret.
 - [ ] With no text field focused (Finder, the desktop), the box shows.
 - [ ] A hung app does not stall imetap (the Accessibility request times out after 0.2 s).
+
+### `hud.on_typing_onset`
+
+Run `imetap config set hud.on_typing_onset true` and `imetap config set hud.typing_pause_secs 2`, and read the `read Onset` lines in the debug log.
+
+- [ ] The first letter after a pause of 2 s shows the HUD, and the letter is typed at once.
+- [ ] Letters typed right after it, and a letter within 2 s after the HUD went away, do not show it.
+- [ ] A click into a text field, then a letter, shows it at once.
+- [ ] Shift before a capital letter does not cut the pause short. Command, Control or Option with a letter does not show it.
+- [ ] Switching apps with Command+Tab and typing at once shows the HUD once, not twice.
+- [ ] With `hud.position = "adhere"` the onset showing is the tag at the caret.
