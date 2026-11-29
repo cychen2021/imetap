@@ -158,6 +158,8 @@ pub struct HudConfig {
     pub fade_out_ms: u64,
     /// 0.0 (invisible) to 1.0 (opaque).
     pub opacity: f32,
+    /// Where it shows: the big box near the bottom of the screen, or a small tag at the caret.
+    pub position: HudPosition,
     /// Background colour by mode.
     pub colors: ModeColors,
     /// Stripe colour by input method.
@@ -168,6 +170,18 @@ pub struct HudConfig {
     /// from `[mingkuai_integrate]`.
     #[serde(skip)]
     pub mingkuai: (Color, String),
+}
+
+/// `hud.position`: where the HUD shows.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum HudPosition {
+    /// The big box near the bottom of the screen.
+    #[default]
+    Default,
+    /// A small tag just below and to the right of the text caret. Where the caret cannot be found,
+    /// that showing falls back to `Default`.
+    Adhere,
 }
 
 /// `[hud.colors]`: the background for Chinese and for English mode, by colour name.
@@ -278,6 +292,7 @@ impl Default for HudConfig {
             fade_in_ms: 350,
             fade_out_ms: 250,
             opacity: 0.85,
+            position: HudPosition::Default,
             colors: ModeColors::default(),
             ime_colors: ImeColors::default(),
             ime_labels: ImeLabels::default(),

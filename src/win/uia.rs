@@ -97,6 +97,11 @@ impl TrayReader {
         })
     }
 
+    /// The UI Automation client, for other lookups on the same thread.
+    pub fn automation(&self) -> &IUIAutomation {
+        &self.uia
+    }
+
     /// `Some(true)` for Chinese mode, `Some(false)` for English mode, `None` if the indicator is not
     /// found (the taskbar is not running, or the indicator is hidden).
     pub fn chinese_mode(&self) -> Option<bool> {

@@ -38,7 +38,8 @@ treeView-beta
             hooks.rs ## keyboard, mouse and window event hooks
             hotkeys.rs ## the global hotkeys
             tray.rs ## the tray icon and its menu
-            hud.rs ## draws the HUD
+            hud.rs ## draws the HUD: the box, and the tag of `hud.position = "adhere"`
+            caret.rs ## finds the text caret for the tag
             ime.rs ## switches and identifies input methods through TSF
             ime_hotkey.rs ## toggles Pinyin's mode with the system hotkey
             uia.rs ## reads Pinyin's mode and finds text fields with UI Automation
@@ -52,7 +53,7 @@ treeView-beta
             hooks.rs ## the event taps for keys, clicks and mouse movement
             hotkeys.rs ## the global hotkeys
             tray.rs ## the menu bar icon
-            hud.rs ## draws the HUD
+            hud.rs ## draws the HUD: the box, and the tag at the caret
             ime.rs ## which input source is which, and the last Chinese one
             mingkuai.rs ## reads and sets Mingkuai's mode over a Unix socket
             ffi.rs ## the C and Objective-C bindings, and all the unsafe code
@@ -66,6 +67,7 @@ treeView-beta
 - Retype (`input/retype.rs`): the keyboard hook keeps the letters typed since the last break, at most 32, in a fixed array. Any other key, a letter with Ctrl, Shift, Alt or Win (Cmd, Option) held, a click, a focus change and the toggle clear the run. A pause over 3 s or a 33rd letter poison it until the next clearing break, since the composition may then hold letters the run lacks. The second tap of a double tap takes the run, and the worker (`Engine::retype`) checks that the window of the double tap is still in front, UIA `IsPassword` and the mode, sends Esc (from Chinese) or one Backspace per letter (from English), toggles, and replays the letters before the held keys are drained. The letters are never logged (the log has the length only) and are zeroed after use. On macOS the event tap feeds the run, and `Engine::retype` posts the keys at the annotated session tap, so the tap never sees them and they are not stuck behind the main thread. macOS has no key hold, so a key that resolves a waiting double tap is swallowed and posted after the retyped letters.
 - Reload: `imetap daemon reload` asks the running imetapd to restart itself, with the registered window message `imetap_reload` on Windows (it answers 1 when it restarts, 2 for an invalid configuration file) and `SIGHUP` on macOS. imetapd checks its own configuration file, starts a copy of itself with its executable, arguments and environment (`daemon_path::spawn_replacement`), and quits. The copy finds the old PID in `IMETAP_REPLACES` and waits for it to exit before it takes the single-instance lock. When the request is not taken (an older imetapd), the command stops and starts imetapd itself, with `--debug` when the old one wrote the debug log.
 - Telemetry (`telemetry/`): `Telemetry` is a pure state machine fed with keys, mouse activity, clicks, focus changes and double taps. It reports typing onsets and mode errors, and `telemetry::line` turns them into `key=value` lines with counts and names only. On Windows the hooks feed it and queue its events for the window, which hands them to the worker (`Job::Telemetry`). The worker adds the foreground exe name and the input state, keeps the context of the last onset for its error, and appends the line. The switch lives in the file `telemetry` in the data directory. `imetap switch telemetry` writes it and sends the registered message `imetap_telemetry` (0 off, 1 on, 2 ask), like the debug-log query. On macOS the event tap feeds it with the wall clock, and app activation is its only focus change. Its events go to the main queue, where `app::log_telemetry` adds the frontmost app's executable name and the input state. `switch telemetry` there writes the file and sends `SIGUSR1` to the PID in the lock file. imetapd watches the signal with a dispatch source on the main queue, rereads the file and records the switch as a third line of the lock file, which the command reads back. An older instance writes no third line, so it is never sent the signal, whose default action would end it.
+- HUD position (`hud/mod.rs`): `place_at_caret` puts the tag below and right of a caret, inside the work area, and rejects a bogus caret. On Windows `Job::Locate` finds the caret on the worker (`win/caret.rs`, per-monitor DPI aware) and posts `WM_LOCATED`, and the window shows the tag or the box. On macOS `ffi::focused_caret` asks Accessibility on the main thread with a 0.2 s timeout, and `hud::tag_origin` turns its top-left coordinates into Cocoa ones. One fade chain steps the box and the tag.
 - Debug log (`debug.rs`): `imetapd --debug` or `IMETAP_DEBUG=1` writes `imetap-debug.log` in the temporary directory. `status` asks the running instance whether it logs.
 - Unknown input methods (`state.rs`): `Ime::Other` carries the name the system gives it, and its HUD label and colour come from that name.
 - Windows threads (`win/app.rs`): events are debounced 250 ms, then a worker thread reads the state. Slow work (UI Automation, pipes, `SendInput`) never runs on the message thread. The hooks stay trivial, ignore injected keys, and keep their state apart from `app::APP`.

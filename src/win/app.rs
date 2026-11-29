@@ -29,14 +29,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use super::caret::TagPlace;
 use super::hooks::{
     self, HOLD, HOLD_ENABLED, Hooks, MAIN, REMIND_PENDING, REMINDER, RETYPE, RETYPE_ENABLED, TAP,
     TAP_ENABLED, TELEMETRY_EVENTS, WAIT_FOR_TEXT,
 };
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
-use super::hud::Hud;
+use super::hud::{Hud, Kind};
 use super::{Engine, ime, ime_hotkey, init_com, mingkuai, tray, uia};
-use crate::config::{self, Config};
+use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
@@ -67,6 +68,8 @@ const WM_DRAIN: u32 = WM_APP + 8;
 const WM_MINGKUAI: u32 = WM_APP + 9;
 /// From the hooks: telemetry events wait in `TELEMETRY_EVENTS`.
 pub const WM_TELEMETRY: u32 = WM_APP + 10;
+/// From the worker: where the tag goes for a showing, in `App::located`.
+const WM_LOCATED: u32 = WM_APP + 11;
 
 const TIMER_DEBOUNCE: usize = 1;
 /// Ends the wait for a third Ctrl tap.
@@ -110,6 +113,16 @@ enum Job {
     Telemetry(Event, isize),
     /// Replay keys that were held back.
     Replay(Vec<HeldKey>),
+    /// Find the caret, for a showing of the tag (`hud.position = "adhere"`). The snapshot to show,
+    /// and the foreground window it was read for.
+    Locate(Snapshot, isize),
+}
+
+/// The answer to [`Job::Locate`]: the snapshot to show, and where the tag goes, or `None` to show
+/// the box instead.
+struct Located {
+    snapshot: Snapshot,
+    place: Option<TagPlace>,
 }
 
 struct Outcome {
@@ -126,8 +139,11 @@ struct Outcome {
 struct App {
     config: Config,
     hud: Hud,
+    /// The tag at the caret, for `hud.position = "adhere"`.
+    tag: Hud,
     jobs: Sender<Job>,
     outcomes: Arc<Mutex<VecDeque<Outcome>>>,
+    located: Arc<Mutex<VecDeque<Located>>>,
     /// When the HUD shows, with the last state read.
     rule: HudRule,
     tray_icon: Option<HICON>,
@@ -157,7 +173,8 @@ pub fn run(config: Config) -> Result<()> {
         mutex
     };
 
-    let hud = Hud::new()?;
+    let hud = Hud::new(Kind::Box)?;
+    let tag = Hud::new(Kind::Tag)?;
     let rule = HudRule::new(config.hud.on_window_switch);
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let hwnd = create_window(instance)?;
@@ -165,7 +182,8 @@ pub fn run(config: Config) -> Result<()> {
 
     let (jobs, rx) = channel();
     let outcomes = Arc::new(Mutex::new(VecDeque::new()));
-    spawn_worker(rx, outcomes.clone(), hwnd.0 as isize);
+    let located = Arc::new(Mutex::new(VecDeque::new()));
+    spawn_worker(rx, outcomes.clone(), located.clone(), hwnd.0 as isize);
     if mingkuai_wire::enabled() {
         spawn_mingkuai_watcher(hwnd.0 as isize);
     }
@@ -187,8 +205,10 @@ pub fn run(config: Config) -> Result<()> {
         *a.borrow_mut() = Some(App {
             config,
             hud,
+            tag,
             jobs,
             outcomes,
+            located,
             rule,
             tray_icon: None,
         })
@@ -250,7 +270,12 @@ fn spawn_mingkuai_watcher(main: isize) {
     });
 }
 
-fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main: isize) {
+fn spawn_worker(
+    rx: Receiver<Job>,
+    outcomes: Arc<Mutex<VecDeque<Outcome>>>,
+    located: Arc<Mutex<VecDeque<Located>>>,
+    main: isize,
+) {
     thread::spawn(move || {
         init_com();
         let engine = Engine::new();
@@ -272,6 +297,7 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                 Job::Check => "check".to_string(),
                 Job::Replay(keys) => format!("replay {} keys", keys.len()),
                 Job::Telemetry(..) => "telemetry".to_string(),
+                Job::Locate(..) => "locate".to_string(),
             };
             let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
             let target = match &job {
@@ -295,6 +321,34 @@ fn spawn_worker(rx: Receiver<Job>, outcomes: Arc<Mutex<VecDeque<Outcome>>>, main
                         eprintln!("imetap: {e:#}");
                     }
                     post(WM_DRAIN);
+                    continue;
+                }
+                Job::Locate(snapshot, window) => {
+                    // The focus moved on since the state was read, so this showing is stale. The
+                    // window now in front gets a reading of its own.
+                    if engine.foreground() != window {
+                        debug::log(|| "caret skipped: the foreground window changed".to_string());
+                        continue;
+                    }
+                    let mut tried = Vec::new();
+                    let place = engine.locate_caret(&mut tried);
+                    if engine.foreground() != window {
+                        debug::log(|| "caret skipped: the foreground window changed".to_string());
+                        continue;
+                    }
+                    debug::log(|| {
+                        format!(
+                            "caret window={} source={} tried=[{}] place={place:?}",
+                            uia::foreground_class(),
+                            place.map_or("fallback", |p| p.source),
+                            tried.join(" ")
+                        )
+                    });
+                    located
+                        .lock()
+                        .unwrap()
+                        .push_back(Located { snapshot, place });
+                    post(WM_LOCATED);
                     continue;
                 }
             };
@@ -650,7 +704,7 @@ fn on_outcomes(hwnd: HWND) {
             let decision = app.rule.read(snapshot, reading);
             debug::log(|| format!("outcome {reading:?} snapshot={snapshot:?} -> {decision:?}"));
             if decision.show && app.config.hud.enabled {
-                app.hud.show(snapshot, &app.config.hud);
+                show_hud(app, snapshot);
                 REMINDER.with(|r| {
                     if let Some(r) = r.borrow_mut().as_mut() {
                         r.hud_shown(now_ms());
@@ -663,6 +717,40 @@ fn on_outcomes(hwnd: HWND) {
             update_tray(hwnd, Some(snapshot), false);
         }
     }
+}
+
+/// Shows the HUD: the box, or with `hud.position = "adhere"` the tag at the caret, which the worker
+/// finds first. The box shows when it cannot.
+fn show_hud(app: &App, snapshot: Snapshot) {
+    match app.config.hud.position {
+        HudPosition::Default => app.hud.show(snapshot, &app.config.hud),
+        HudPosition::Adhere => {
+            let _ = app.jobs.send(Job::Locate(snapshot, ime::foreground()));
+        }
+    }
+}
+
+/// Shows the tag where the worker found the caret, or the box when it found none.
+fn on_located() {
+    APP.with(|a| {
+        let a = a.borrow();
+        let Some(app) = a.as_ref() else { return };
+        let answers: Vec<Located> = app.located.lock().unwrap().drain(..).collect();
+        // Only the latest showing matters.
+        let Some(last) = answers.into_iter().last() else {
+            return;
+        };
+        match last.place {
+            Some(place) => {
+                app.hud.hide();
+                app.tag.show_at(last.snapshot, &app.config.hud, place);
+            }
+            None => {
+                app.tag.hide();
+                app.hud.show(last.snapshot, &app.config.hud);
+            }
+        }
+    });
 }
 
 unsafe extern "system" fn window_proc(
@@ -766,6 +854,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_OUTCOME => {
             on_outcomes(hwnd);
+            LRESULT(0)
+        }
+        WM_LOCATED => {
+            on_located();
             LRESULT(0)
         }
         WM_TELEMETRY => {

@@ -5,6 +5,7 @@
 
 mod app;
 pub mod autostart;
+mod caret;
 mod doubao;
 mod hooks;
 mod hotkeys;
@@ -94,6 +95,12 @@ impl Engine {
             }
             _ => snapshot,
         }
+    }
+
+    /// Where the tag of `hud.position = "adhere"` goes for the caret of the foreground window, or
+    /// `None` when no caret can be found. `tried` lists what each source gave, for the debug log.
+    pub fn locate_caret(&self, tried: &mut Vec<String>) -> Option<caret::TagPlace> {
+        caret::locate(self.tray.as_ref().map(uia::TrayReader::automation), tried)
     }
 
     /// Whether `ime` is in Chinese mode, when that can be told.
