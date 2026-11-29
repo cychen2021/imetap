@@ -126,7 +126,7 @@ enum ConfigAction {
         #[arg(long)]
         gui: bool,
     },
-    /// Set one setting, for example `imetap config set tap.retype true`. The value is TOML. A word that is not TOML is a string, so `imetap config set hud.colors.chinese green` works. A running imetapd is reloaded.
+    /// Set one setting, for example `imetap config set tap.retype true`. The value is TOML. A word that is not TOML is a string, so `imetap config set hud.lang_colors.chinese green` works. A running imetapd is reloaded.
     Set {
         /// The name of the setting, with a dot for a setting in a table.
         key: String,

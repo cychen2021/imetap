@@ -62,7 +62,7 @@ opacity = 0.85
 # below and to the right of the text caret. Where the caret cannot be found, that showing uses the box.
 position = "default"
 
-[hud.colors]
+[hud.lang_colors]
 # Background by mode. Colour names: red, orange, green, teal, blue, purple, pink, brown, grey, black.
 chinese = "red"
 english = "blue"

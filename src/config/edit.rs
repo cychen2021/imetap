@@ -136,9 +136,9 @@ mod tests {
         let text = set(TEXT, "tap.gap_ms", "400").unwrap();
         assert!(text.contains("# The gap.\ngap_ms = 400 # ms\n"), "{text}");
         assert!(text.starts_with("# imetap\n\n[tap]\n"), "{text}");
-        let text = set(&text, "hud.colors.chinese", "green").unwrap();
+        let text = set(&text, "hud.lang_colors.chinese", "green").unwrap();
         assert!(
-            text.contains("[hud.colors]\nchinese = \"green\"\n"),
+            text.contains("[hud.lang_colors]\nchinese = \"green\"\n"),
             "{text}"
         );
         assert_eq!(Config::parse(&text).unwrap().tap.gap_ms, 400);

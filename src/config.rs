@@ -170,7 +170,7 @@ pub struct HudConfig {
     /// Where it shows: the big box near the bottom of the screen, or a small tag at the caret.
     pub position: HudPosition,
     /// Background colour by mode.
-    pub colors: ModeColors,
+    pub lang_colors: LangColors,
     /// Stripe colour by input method.
     pub ime_colors: ImeColors,
     /// The big label on the stripe, by input method.
@@ -193,15 +193,15 @@ pub enum HudPosition {
     Adhere,
 }
 
-/// `[hud.colors]`: the background for Chinese and for English mode, by colour name.
+/// `[hud.lang_colors]`: the background for Chinese and for English mode, by colour name.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-pub struct ModeColors {
+pub struct LangColors {
     pub chinese: Color,
     pub english: Color,
 }
 
-impl Default for ModeColors {
+impl Default for LangColors {
     fn default() -> Self {
         Self {
             chinese: Color::Red,
@@ -286,8 +286,8 @@ impl HudConfig {
             (Ime::Other, None) => (self.ime_colors.other, self.ime_labels.other.clone()),
         };
         let background = match snapshot.glyph() {
-            "中" => self.colors.chinese,
-            "EN" => self.colors.english,
+            "中" => self.lang_colors.chinese,
+            "EN" => self.lang_colors.english,
             _ => stripe,
         };
         HudStyle {
@@ -311,7 +311,7 @@ impl Default for HudConfig {
             fade_out_ms: 250,
             opacity: 0.85,
             position: HudPosition::Default,
-            colors: ModeColors::default(),
+            lang_colors: LangColors::default(),
             ime_colors: ImeColors::default(),
             ime_labels: ImeLabels::default(),
             mingkuai: (Color::Teal, "明".into()),
@@ -709,14 +709,14 @@ mod tests {
     #[test]
     fn colours_are_chosen_by_name() {
         let c = Config::parse(
-            "[hud.colors]\nchinese = \"purple\"\n[hud.ime_colors]\ndoubao = \"pink\"\n",
+            "[hud.lang_colors]\nchinese = \"purple\"\n[hud.ime_colors]\ndoubao = \"pink\"\n",
         )
         .unwrap();
-        assert_eq!(c.hud.colors.chinese, Color::Purple);
-        assert_eq!(c.hud.colors.english, Color::Blue);
+        assert_eq!(c.hud.lang_colors.chinese, Color::Purple);
+        assert_eq!(c.hud.lang_colors.english, Color::Blue);
         assert_eq!(c.hud.ime_colors.doubao, Color::Pink);
-        assert!(Config::parse("[hud.colors]\nchinese = \"#ff0000\"\n").is_err());
-        assert!(Config::parse("[hud.colors]\nchinese = \"chartreuse\"\n").is_err());
+        assert!(Config::parse("[hud.lang_colors]\nchinese = \"#ff0000\"\n").is_err());
+        assert!(Config::parse("[hud.lang_colors]\nchinese = \"chartreuse\"\n").is_err());
     }
 
     #[test]
