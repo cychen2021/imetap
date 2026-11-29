@@ -113,3 +113,35 @@ mode = "resume"
 idle_secs = 300
 # How long a window must have been used, in seconds (resume-and-switch only).
 dwell_secs = 300
+
+[ime_state]
+# How the input method and its mode are kept when focus moves:
+# "global": one state everywhere. Coming to a window puts back the state you last had anywhere.
+# "per_process": each process keeps its own state, put back when you come back to it.
+# "per_window": each window of each process keeps its own state.
+# "platform_default": imetap leaves it to the system (see docs/configuration.md for what it does).
+# The state of a process or window is the one you leave it in. One imetap has not seen yet keeps
+# whatever state it has. The keys typed while imetap puts a state back wait for it.
+scope = "platform_default"
+# What to set when imetapd starts (at login): "<ime>:<en|ch>" for an input method and its mode,
+# "<ime>" to leave the mode alone, or "platform_default" to set nothing. The input methods are us,
+# pinyin and doubao on Windows, us, doubao and shuangpin on macOS, and mingkuai with
+# `[mingkuai_integrate]`. One that cannot be followed is an error: "us:ch", and on macOS
+# "doubao:en" and "shuangpin:en", where English is the US input source.
+startup = "platform_default"
+
+# Rules for single programs, checked in order. The first that matches wins over `scope`.
+# match: "<name>" or "plain:<name>", the executable's file name without case (".exe" optional on
+# Windows) or the bundle id on macOS, or "re:<regex>", a regular expression matched without case
+# anywhere in either.
+# policy: "persist" (its own state), "persist_per_window" (one per window), "fixed:<ime>:<en|ch>" or
+# "fixed:<ime>" (set every time focus enters it, a switch of yours lasts until you leave), or
+# "inherit" (as `scope` says).
+#
+# [[ime_state.process]]
+# match = "WindowsTerminal"
+# policy = "fixed:us"
+#
+# [[ime_state.process]]
+# match = "re:^(winword|com\.microsoft\.word)$"
+# policy = "persist_per_window"

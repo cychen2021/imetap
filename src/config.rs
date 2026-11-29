@@ -18,6 +18,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::hud::fade::Fade;
 use crate::hud::reminder::ReminderMode;
+use crate::ime_state::{self, Matcher, Platform, Policy, Rule, Scope, Settings, Support};
 use crate::input::tap::TapDetector;
 use crate::state::{Color, HudColors, HudStyle, Ime, Snapshot, color_for_name, label_for_name};
 
@@ -373,6 +374,7 @@ pub struct Config {
     /// The Mingkuai support.
     #[serde(rename = "mingkuai_integrate")]
     pub mingkuai: MingkuaiConfig,
+    pub ime_state: ImeStateConfig,
 }
 
 impl Default for Config {
@@ -385,8 +387,42 @@ impl Default for Config {
             tray: TrayConfig::default(),
             reminder: ReminderConfig::default(),
             mingkuai: MingkuaiConfig::default(),
+            ime_state: ImeStateConfig::default(),
         }
     }
+}
+
+/// `[ime_state]`: the input state each process or window keeps, and the state set at startup.
+/// [`Config::ime_state`] checks the values and turns them into [`Settings`].
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImeStateConfig {
+    pub scope: Scope,
+    /// `"<ime>:<en|ch>"`, `"<ime>"` or `"platform_default"`.
+    pub startup: String,
+    /// The `[[ime_state.process]]` rules, in order.
+    pub process: Vec<ProcessRule>,
+}
+
+impl Default for ImeStateConfig {
+    fn default() -> Self {
+        Self {
+            scope: Scope::PlatformDefault,
+            startup: "platform_default".into(),
+            process: Vec::new(),
+        }
+    }
+}
+
+/// One `[[ime_state.process]]`.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessRule {
+    /// `"<name>"`, `"plain:<name>"` or `"re:<regex>"`.
+    #[serde(rename = "match")]
+    pub matcher: String,
+    /// `"persist"`, `"persist_per_window"`, `"fixed:<ime>:<en|ch>"`, `"fixed:<ime>"` or `"inherit"`.
+    pub policy: String,
 }
 
 /// The top-level `imes` key: `"all_available"` or a list of input methods.
@@ -535,7 +571,48 @@ impl Config {
         for ime in [Ime::Us, Ime::Pinyin, Ime::Doubao, Ime::Mingkuai] {
             self.shortcut(ime)?;
         }
+        self.ime_state(Platform::CURRENT)?;
         Ok(())
+    }
+
+    /// `[ime_state]`, checked for `platform`: every target must be one imetap can reach there, and
+    /// every regular expression must compile.
+    pub fn ime_state(&self, platform: Platform) -> Result<Settings> {
+        let imes = match &self.imes {
+            Imes::List(list) => Some(list.as_slice()),
+            Imes::AllAvailable => None,
+        };
+        let support = Support {
+            platform,
+            mingkuai: self.mingkuai.enabled,
+            imes,
+        };
+        let raw = &self.ime_state;
+        let rules = raw
+            .process
+            .iter()
+            .enumerate()
+            .map(|(i, rule)| {
+                let parsed = Matcher::parse(&rule.matcher).and_then(|matcher| {
+                    Ok(Rule {
+                        matcher,
+                        policy: Policy::parse(&rule.policy, support)?,
+                    })
+                });
+                parsed.with_context(|| {
+                    format!(
+                        "bad ime_state.process rule {} (match = {:?})",
+                        i + 1,
+                        rule.matcher
+                    )
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Settings {
+            scope: raw.scope,
+            startup: ime_state::parse_startup(&raw.startup, support)?,
+            rules,
+        })
     }
 }
 
@@ -728,6 +805,57 @@ mod tests {
         let style = c.hud.style(Snapshot::new(Ime::Mingkuai, Some(true)));
         assert_eq!(style.label, "明快");
         assert!(Config::parse("[mingkuai_integrate]\nlabel = \"\"\n").is_err());
+    }
+
+    #[test]
+    fn ime_state_is_checked_for_the_platform() {
+        let text = "[ime_state]
+scope = \"per_process\"
+startup = \"doubao:ch\"
+[[ime_state.process]]
+match = \"WindowsTerminal\"
+policy = \"fixed:us\"
+[[ime_state.process]]
+match = \"re:^code$\"
+policy = \"persist_per_window\"
+";
+        let c = Config::parse(text).unwrap();
+        let s = c.ime_state(Platform::Windows).unwrap();
+        assert_eq!(s.scope, Scope::PerProcess);
+        assert_eq!(s.rules.len(), 2);
+        assert!(c.ime_state(Platform::Mac).is_ok());
+        let pinyin = "[ime_state]
+startup = \"pinyin:en\"
+";
+        // Parsed without the check for the platform the test runs on.
+        let pinyin: Config = toml::from_str(pinyin).unwrap();
+        assert!(pinyin.ime_state(Platform::Mac).is_err());
+        assert!(pinyin.ime_state(Platform::Windows).is_ok());
+        for bad in [
+            "[ime_state]
+scope = \"per_app\"
+",
+            "[ime_state]
+startup = \"us:ch\"
+",
+            "[[ime_state.process]]
+match = \"re:(\"
+policy = \"persist\"
+",
+            "[[ime_state.process]]
+match = \"a\"
+policy = \"fixed:mingkuai\"
+",
+            "[[ime_state.process]]
+match = \"a\"
+",
+            "imes = [\"us\"]
+[ime_state]
+startup = \"doubao\"
+",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -230,7 +230,7 @@ pub struct Snapshot {
 static OTHER_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 impl Snapshot {
-    pub fn new(ime: Ime, chinese: Option<bool>) -> Self {
+    pub const fn new(ime: Ime, chinese: Option<bool>) -> Self {
         Self {
             ime,
             chinese,
