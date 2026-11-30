@@ -507,6 +507,7 @@ fn window_changed() {
 /// Feeds a change of the frontmost application to the reminder, then reads the state.
 fn focus_changed() {
     hooks::focus_changed();
+    wake_accessibility();
     if PER_WINDOW.get() {
         ffi::watch_focused_window(ffi::frontmost_pid() as u32, window_changed);
     }
@@ -524,6 +525,25 @@ fn focus_changed() {
         } else {
             DEBOUNCE_SECS
         });
+    }
+}
+
+/// With `hud.position = "adhere"`, turns on the accessibility of the app that came to the front
+/// when it builds its tree only on demand (Chromium, Electron), so that the caret is there by the
+/// time the HUD shows.
+fn wake_accessibility() {
+    let adhere = STATE.with(|s| {
+        s.try_borrow().ok().and_then(|s| {
+            s.as_ref()
+                .map(|s| s.config.hud.position != HudPosition::Default)
+        })
+    });
+    if adhere != Some(true) {
+        return;
+    }
+    let pid = ffi::frontmost_pid();
+    if ffi::wake_accessibility(pid) {
+        debug::log(|| format!("caret woke the accessibility of {}", ffi::frontmost_exe()));
     }
 }
 
@@ -639,6 +659,8 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
     }
     let ax = ffi::focused_caret();
     let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
+    // An app that builds its accessibility tree only on demand has the caret from the next showing.
+    let woke = ax.is_none() && ffi::wake_accessibility(ffi::frontmost_pid());
     // Mingkuai's own report, for the apps that tell Accessibility nothing, and then WezTerm.
     let mingkuai = origin.is_none() && snapshot.ime == Ime::Mingkuai;
     let wezterm = (origin.is_none() && state.config.hud.wezterm_caret)
@@ -646,7 +668,7 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         .flatten();
     debug::log(|| {
         format!(
-            "caret app={} ax={ax:?} place={origin:?} next: mingkuai={mingkuai} wezterm={}",
+            "caret app={} ax={ax:?} place={origin:?} woke={woke} next: mingkuai={mingkuai} wezterm={}",
             ffi::frontmost_exe(),
             wezterm.is_some()
         )

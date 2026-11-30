@@ -14,6 +14,8 @@ WezTerm shows its cursor to none of the system sources, so imetap also asks WezT
 
 Apps that give no caret on Windows: VS Code (and other Electron apps, unless their accessibility support is on). Every other app tested (Notepad, Word, Edge, Firefox, Windows Terminal) gives one.
 
+On macOS, Chromium browsers (Edge, Chrome) and Electron apps (VS Code) build their accessibility tree only when a client asks for it, so they give no caret at first. With `hud.position = "adhere"`, imetap asks for it when such an app comes to the front and tells no focused element: through `AXManualAccessibility` for Electron and `AXEnhancedUserInterface` (the attribute that VoiceOver sets) for Chromium. The tree takes a moment to build, so a showing right after the app starts may still get the box. Window managers that move windows by Accessibility (Rectangle, Magnet) may animate the windows of such an app more slowly while the attribute is on.
+
 ## Typing onsets
 
 With `hud.on_typing_onset = true`, the HUD also shows on the first key that types a character after a pause of at least `hud.typing_pause_secs` seconds (300 by default) without a key, or after a click, when the state differs from the one the HUD last showed. A key with Ctrl, Alt, Win, Command or Option held is a shortcut and does not count, and Shift and the other modifiers alone do not end the pause. So it catches a change that showed nothing, for example with `hud.on_window_switch = false`, and stays silent while the state is the one you last saw. The key is never delayed or swallowed: the HUD shows alongside it. It applies to both `hud.position` values.

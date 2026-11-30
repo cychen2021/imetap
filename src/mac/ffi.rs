@@ -105,6 +105,11 @@ unsafe extern "C" {
         attribute: CFStringRef,
         value: *mut CFTypeRef,
     ) -> i32;
+    fn AXUIElementSetAttributeValue(
+        element: CFTypeRef,
+        attribute: CFStringRef,
+        value: CFTypeRef,
+    ) -> i32;
     fn AXUIElementCopyParameterizedAttributeValue(
         element: CFTypeRef,
         attribute: CFStringRef,
@@ -515,6 +520,39 @@ fn focused_caret_of(root: Owned) -> Option<ScreenRect> {
         }
     }
     None
+}
+
+/// Turns on the accessibility of the app `pid` when it tells no focused element, so that its
+/// caret can be read. Chromium (Edge, Chrome) and Electron (VS Code) build their accessibility
+/// tree only when a client asks for it: Electron through `AXManualAccessibility`, Chromium through
+/// `AXEnhancedUserInterface`, the attribute that VoiceOver sets. Returns whether it asked. The tree
+/// takes a moment to build, so the caret is there for the next lookup, not this one.
+pub fn wake_accessibility(pid: u64) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: creates an element for the application, released by `Owned`.
+    let app = Owned(unsafe { AXUIElementCreateApplication(pid as i32) });
+    if app.0.is_null() {
+        return false;
+    }
+    // SAFETY: sets the timeout of requests made through this element, a local CF object.
+    unsafe { AXUIElementSetMessagingTimeout(app.0, AX_TIMEOUT_SECS) };
+    if ax_attribute(app.0, c"AXFocusedUIElement").is_some() {
+        return false;
+    }
+    let set = |name: &CStr| {
+        let name = Owned(cfstring(name));
+        // SAFETY: `app` is a live AXUIElement, `name` a CFString and the value a static CF
+        // constant.
+        unsafe { AXUIElementSetAttributeValue(app.0, name.0, kCFBooleanTrue) }
+    };
+    // Chromium takes `AXEnhancedUserInterface` but answers with an error all the same, so its
+    // status tells nothing.
+    if set(c"AXManualAccessibility") != 0 {
+        set(c"AXEnhancedUserInterface");
+    }
+    true
 }
 
 /// The frame of the focused window of the app `pid`, in points from the top-left corner of the
