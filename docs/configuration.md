@@ -33,7 +33,8 @@ With `hud.quiet = true`, the passive showings, the window switch showing and the
 - `match = "<name>"` or `"plain:<name>"` compares the executable's file name without case, with `.exe` optional on Windows. On macOS it is also compared with the bundle id (`com.apple.Terminal`).
 - `match = "re:<regex>"` is a regular expression ([fancy-regex](https://docs.rs/fancy-regex) syntax) matched without case anywhere in the file name or the bundle id. Use `^` and `$` to match the whole name.
 - `policy = "persist"` keeps one state for the process, `"persist_per_window"` one per window, and `"inherit"` follows `scope`.
-- `policy = "fixed:<ime>:<en|ch>"` or `"fixed:<ime>"` sets that state every time focus enters the process. A switch of yours lasts until you leave it, and the fixed state is set again when you come back.
+- `policy = "fixed_per_process:<ime>:<en|ch>"` or `"fixed_per_process:<ime>"` sets that state every time focus enters the process. A switch of yours lasts until you leave the process, and the fixed state is set again when you come back.
+- `policy = "fixed_per_window:<ime>:<en|ch>"` or `"fixed_per_window:<ime>"` does the same for each window of the process: the fixed state is set every time focus enters one of its windows, and a switch of yours lasts until you leave that window.
 
 `startup` is set once when imetapd starts: `"<ime>:<en|ch>"`, `"<ime>"`, or `"platform_default"` for nothing.
 

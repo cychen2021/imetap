@@ -16,7 +16,7 @@ On macOS the keys typed while a restore of `[ime_state]` is pending are held by 
 - [x] Shortcuts typed during the hold (Command+C, Shift+letter) arrive with their modifiers.
 - [x] Command+Tab itself still works while a restore is pending: no hold starts while a modifier is down.
 - [x] Holding a key down across the switch does not leave it stuck.
-- [x] When the restore takes too long (Mingkuai's server stopped, with `fixed:mingkuai:en`), the keys come out after 2.5 s at most.
+- [x] When the restore takes too long (Mingkuai's server stopped, with `fixed_per_process:mingkuai:en`), the keys come out after 2.5 s at most.
 - [x] Typing in an app with no restore pending is never delayed.
 - [x] Typing in app A and switching on to app B within a fraction of a second leaves the letters in A, not in B.
 - [x] `startup` set while Mingkuai's server is down stops retrying once another app is in front.
@@ -62,7 +62,7 @@ Start `imetapd --debug` and read the `restore` lines in the debug log. Give two 
 - [x] `scope = "per_process"`: switching between the two apps puts each one's source back, and the HUD shows the state after the restore, once.
 - [x] `scope = "per_window"`: two windows of TextEdit keep their own sources, and closing one drops its record (no `restore` for it after reopening).
 - [x] `match` by bundle id (`com.apple.TextEdit`) and by executable name both work.
-- [x] `policy = "fixed:us"` sets US every time the app comes to the front, and a switch inside it lasts until you leave.
-- [ ] With Mingkuai enabled, `fixed:mingkuai:en` sets its mode, and a Shift toggle inside Mingkuai is remembered by `per_process`. Still to check by hand: the mode was changed over Mingkuai's socket, since Mingkuai ignores a synthetic Shift.
+- [x] `policy = "fixed_per_process:us"` sets US every time the app comes to the front, and a switch inside it lasts until you leave.
+- [ ] With Mingkuai enabled, `fixed_per_process:mingkuai:en` sets its mode, and a Shift toggle inside Mingkuai is remembered by `per_process`. Still to check by hand: the mode was changed over Mingkuai's socket, since Mingkuai ignores a synthetic Shift.
 - [ ] `startup = "doubao"` sets Doubao at login. With Mingkuai's server stopped, `startup = "mingkuai:ch"` retries, gives up after 10 s, and shows the HUD. Still to check with Doubao installed: the Mingkuai part passes, and without Doubao the startup gives up after 10 s and shows the HUD.
 - [x] With "Automatically switch to a document's input source" on, `scope = "global"` keeps one source everywhere.

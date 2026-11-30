@@ -136,13 +136,14 @@ startup = "platform_default"
 # match: "<name>" or "plain:<name>", the executable's file name without case (".exe" optional on
 # Windows) or the bundle id on macOS, or "re:<regex>", a regular expression matched without case
 # anywhere in either.
-# policy: "persist" (its own state), "persist_per_window" (one per window), "fixed:<ime>:<en|ch>" or
-# "fixed:<ime>" (set every time focus enters it, a switch of yours lasts until you leave), or
-# "inherit" (as `scope` says).
+# policy: "persist" (its own state), "persist_per_window" (one per window), "fixed_per_process:<ime>:<en|ch>"
+# or "fixed_per_process:<ime>" (set every time focus enters it, a switch of yours lasts until you
+# leave it), "fixed_per_window:<ime>:<en|ch>" or "fixed_per_window:<ime>" (the same for each of its
+# windows), or "inherit" (as `scope` says).
 #
 # [[ime_state.process]]
 # match = "WindowsTerminal"
-# policy = "fixed:us"
+# policy = "fixed_per_process:us"
 #
 # [[ime_state.process]]
 # match = "re:^(winword|com\.microsoft\.word)$"

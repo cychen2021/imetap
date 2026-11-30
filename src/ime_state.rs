@@ -222,25 +222,44 @@ pub enum Policy {
     Persist,
     /// Each window of the process keeps its own state.
     PersistPerWindow,
-    /// The state is set every time focus enters the process.
-    Fixed(Target),
+    /// The state is set every time focus enters the process, or each of its windows.
+    Fixed(Target, Reach),
     /// As `scope` says.
     Inherit,
 }
 
+/// Where a fixed state is set again: on entering the process, or on entering any of its windows.
+/// A switch of the user lasts until focus leaves the process or the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Process,
+    Window,
+}
+
 impl Policy {
-    /// Parses `persist`, `persist_per_window`, `fixed:<ime>[:<en|ch>]` or `inherit`.
+    /// Parses `persist`, `persist_per_window`, `fixed_per_process:<ime>[:<en|ch>]`,
+    /// `fixed_per_window:<ime>[:<en|ch>]` or `inherit`.
     pub fn parse(text: &str, support: Support) -> Result<Policy> {
         match text.trim() {
             "persist" => Ok(Policy::Persist),
             "persist_per_window" => Ok(Policy::PersistPerWindow),
             "inherit" => Ok(Policy::Inherit),
-            text => match text.strip_prefix("fixed:") {
-                Some(target) => Target::parse(target, support).map(Policy::Fixed),
-                None => bail!(
-                    "unknown policy `{text}` (use persist, persist_per_window, fixed:<ime>:<en|ch>, fixed:<ime> or inherit)"
-                ),
-            },
+            text => {
+                let fixed = [
+                    ("fixed_per_process:", Reach::Process),
+                    ("fixed_per_window:", Reach::Window),
+                ]
+                .into_iter()
+                .find_map(|(prefix, reach)| text.strip_prefix(prefix).map(|t| (t, reach)));
+                match fixed {
+                    Some((target, reach)) => {
+                        Target::parse(target, support).map(|t| Policy::Fixed(t, reach))
+                    }
+                    None => bail!(
+                        "unknown policy `{text}` (use persist, persist_per_window, fixed_per_process:<ime>[:<en|ch>], fixed_per_window:<ime>[:<en|ch>] or inherit)"
+                    ),
+                }
+            }
         }
     }
 }
@@ -279,7 +298,7 @@ impl Settings {
         match policy {
             Policy::Persist => Kind::Process,
             Policy::PersistPerWindow => Kind::Window,
-            Policy::Fixed(target) => Kind::Fixed(target),
+            Policy::Fixed(target, reach) => Kind::Fixed(target, reach),
             Policy::Inherit => match self.scope {
                 Scope::Global => Kind::Global,
                 Scope::PerProcess => Kind::Process,
@@ -297,7 +316,7 @@ enum Kind {
     Global,
     Process,
     Window,
-    Fixed(Target),
+    Fixed(Target, Reach),
 }
 
 /// Where a reading was taken.
@@ -365,7 +384,7 @@ impl ImeState {
 
     /// Takes a reading of the state in `key`. In the window of the reading before, it is recorded.
     /// In another window, the record of that window, its process or of all, or the fixed state of
-    /// its process, is returned to apply when the state differs. Without a record, the state is
+    /// its process or window, is returned to apply when the state differs. Without a record, the state is
     /// left as it is and recorded.
     pub fn reading(&mut self, key: &FocusKey, now: Snapshot) -> Plan {
         let (kind, new_process) = self.kind(key);
@@ -376,10 +395,16 @@ impl ImeState {
         self.last = Some(now);
         let slot = match kind {
             Kind::Untouched => return Plan::Keep,
-            Kind::Fixed(target) if process_entered && !target.holds(now) => {
-                return Plan::Apply(target);
+            Kind::Fixed(target, reach) => {
+                let entered = match reach {
+                    Reach::Process => process_entered,
+                    Reach::Window => window_entered,
+                };
+                if entered && !target.holds(now) {
+                    return Plan::Apply(target);
+                }
+                return Plan::Keep;
             }
-            Kind::Fixed(_) => return Plan::Keep,
             Kind::Global => Slot::Global,
             Kind::Process => Slot::Process(key.pid),
             Kind::Window => Slot::Window(key.pid, key.window),
@@ -396,10 +421,11 @@ impl ImeState {
 
     /// Takes the state after a switch of the user: a hotkey, a Ctrl tap, a change of mode inside
     /// Mingkuai. It is recorded even when it is the first reading in a window that focus has just
-    /// come to, since the user chose it there, and a fixed process keeps it until focus leaves.
+    /// come to, since the user chose it there, and a fixed process or window keeps it until focus
+    /// leaves.
     pub fn switched(&mut self, key: &FocusKey, now: Snapshot) {
         let slot = match self.kind(key).0 {
-            Kind::Untouched | Kind::Fixed(_) => None,
+            Kind::Untouched | Kind::Fixed(..) => None,
             Kind::Global => Some(Slot::Global),
             Kind::Process => Some(Slot::Process(key.pid)),
             Kind::Window => Some(Slot::Window(key.pid, key.window)),
@@ -450,14 +476,14 @@ impl ImeState {
         let differs = |target: Target| self.last.is_none_or(|last| !target.holds(last));
         let mut hint = HoldHint {
             unseen: self.settings.rules.iter().any(|r| match r.policy {
-                Policy::Fixed(target) => differs(target),
+                Policy::Fixed(target, _) => differs(target),
                 _ => false,
             }),
             ..HoldHint::default()
         };
         for (&pid, (_, kind)) in &self.processes {
             hint.seen.insert(pid);
-            if let Kind::Fixed(target) = kind
+            if let Kind::Fixed(target, _) = kind
                 && differs(*target)
             {
                 hint.pids.insert(pid);
@@ -575,10 +601,11 @@ mod tests {
         assert!(parse_startup("us:ch", WIN).is_err());
         assert_eq!(Policy::parse("persist", WIN).unwrap(), Policy::Persist);
         assert_eq!(
-            Policy::parse("fixed:us", WIN).unwrap(),
-            Policy::Fixed(target(Ime::Us, None))
+            Policy::parse("fixed_per_window:us", WIN).unwrap(),
+            Policy::Fixed(target(Ime::Us, None), Reach::Window)
         );
-        assert!(Policy::parse("fixed:", WIN).is_err());
+        assert!(Policy::parse("fixed_per_process:", WIN).is_err());
+        assert!(Policy::parse("fixed:us", WIN).is_err());
         assert!(Policy::parse("sticky", WIN).is_err());
     }
 
@@ -638,9 +665,15 @@ mod tests {
     fn the_first_rule_that_matches_wins() {
         let s = settings(
             Scope::PerProcess,
-            &[("code", "fixed:us"), ("re:o", "persist_per_window")],
+            &[
+                ("code", "fixed_per_process:us"),
+                ("re:o", "persist_per_window"),
+            ],
         );
-        assert_eq!(s.kind("Code.exe", None), Kind::Fixed(target(Ime::Us, None)));
+        assert_eq!(
+            s.kind("Code.exe", None),
+            Kind::Fixed(target(Ime::Us, None), Reach::Process)
+        );
         assert_eq!(s.kind("notepad.exe", None), Kind::Window);
         assert_eq!(s.kind("excel.exe", None), Kind::Process);
         let s = settings(Scope::PlatformDefault, &[("code", "inherit")]);
@@ -705,7 +738,10 @@ mod tests {
 
     #[test]
     fn a_fixed_state_is_set_on_every_entry_and_a_switch_lasts_until_leaving() {
-        let mut state = ImeState::new(settings(Scope::PerProcess, &[("term", "fixed:us")]));
+        let mut state = ImeState::new(settings(
+            Scope::PerProcess,
+            &[("term", "fixed_per_process:us")],
+        ));
         let term = key(1, 10, "term.exe");
         let other = key(2, 20, "b.exe");
         let us = Plan::Apply(target(Ime::Us, None));
@@ -724,11 +760,20 @@ mod tests {
         );
         state.reading(&other, US);
         assert_eq!(state.reading(&term, US), Plan::Keep);
+        // Per window, it is set on entering each window, and a switch lasts until leaving it.
+        let rules = [("term", "fixed_per_window:us")];
+        let mut state = ImeState::new(settings(Scope::PerProcess, &rules));
+        assert_eq!(state.reading(&term, ZH), us);
+        assert_eq!(state.reading(&term, ZH), Plan::Keep);
+        assert_eq!(state.reading(&key(1, 11, "term.exe"), ZH), us);
     }
 
     #[test]
     fn a_switch_right_after_a_focus_change_is_kept() {
-        let mut state = ImeState::new(settings(Scope::PerProcess, &[("term", "fixed:us")]));
+        let mut state = ImeState::new(settings(
+            Scope::PerProcess,
+            &[("term", "fixed_per_process:us")],
+        ));
         let a = key(1, 10, "a.exe");
         let b = key(2, 20, "b.exe");
         state.reading(&a, ZH);
@@ -792,7 +837,10 @@ mod tests {
         state.reading(&key(3, 30, "c.exe"), US);
         assert_eq!(state.reading(&key(1, 10, "new.exe"), US), Plan::Keep);
         // Its fixed state is set even in the same window handle as the reading before.
-        let mut state = ImeState::new(settings(Scope::PerProcess, &[("term", "fixed:us")]));
+        let mut state = ImeState::new(settings(
+            Scope::PerProcess,
+            &[("term", "fixed_per_process:us")],
+        ));
         state.reading(&key(1, 10, "a.exe"), ZH);
         assert_eq!(
             state.reading(&key(1, 10, "term.exe"), ZH),
@@ -804,7 +852,7 @@ mod tests {
     fn the_hold_hint_names_where_a_restore_may_follow() {
         let mut state = ImeState::new(settings(
             Scope::PlatformDefault,
-            &[("term", "fixed:us"), ("a", "persist")],
+            &[("term", "fixed_per_process:us"), ("a", "persist")],
         ));
         let hint = state.hold_hint();
         // A process not seen yet may be named by the fixed rule.

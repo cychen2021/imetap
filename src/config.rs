@@ -419,7 +419,8 @@ pub struct ProcessRule {
     /// `"<name>"`, `"plain:<name>"` or `"re:<regex>"`.
     #[serde(rename = "match")]
     pub matcher: String,
-    /// `"persist"`, `"persist_per_window"`, `"fixed:<ime>:<en|ch>"`, `"fixed:<ime>"` or `"inherit"`.
+    /// `"persist"`, `"persist_per_window"`, `"fixed_per_process:<ime>[:<en|ch>]"`,
+    /// `"fixed_per_window:<ime>[:<en|ch>]"` or `"inherit"`.
     pub policy: String,
 }
 
@@ -812,7 +813,7 @@ scope = \"per_process\"
 startup = \"doubao:ch\"
 [[ime_state.process]]
 match = \"WindowsTerminal\"
-policy = \"fixed:us\"
+policy = \"fixed_per_process:us\"
 [[ime_state.process]]
 match = \"re:^code$\"
 policy = \"persist_per_window\"
@@ -842,7 +843,7 @@ policy = \"persist\"
 ",
             "[[ime_state.process]]
 match = \"a\"
-policy = \"fixed:mingkuai\"
+policy = \"fixed_per_window:mingkuai\"
 ",
             "[[ime_state.process]]
 match = \"a\"
