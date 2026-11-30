@@ -53,7 +53,7 @@ Run `imetap config set hud.quiet true`, give two apps different input sources, a
 - [x] Switching to the other app and back without typing shows nothing, and typing then shows nothing either.
 - [x] The reminder waits for typing the same way.
 - [x] Hotkeys and Ctrl double and triple taps show at once, and a waiting showing is not shown again after them.
-- [x] With `hud.on_typing_onset` on, a waiting showing and an onset on the same letter show once.
+- [ ] With `hud.on_typing_onset` on, a waiting showing and an onset on the same letter show once.
 
 ### `[ime_state]`
 
