@@ -241,6 +241,7 @@ pub fn run(config: Config) -> Result<()> {
     HOLD_ENABLED.with(|h| h.set(config.tap.hold_input));
     hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
+    RETYPE.with(|r| r.borrow_mut().set_pause_ms(config.tap.retype_pause_ms));
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());

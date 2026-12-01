@@ -19,6 +19,7 @@ use serde::{Deserialize, Deserializer};
 use crate::hud::fade::Fade;
 use crate::hud::reminder::ReminderMode;
 use crate::ime_state::{self, Matcher, Platform, Policy, Rule, Scope, Settings, Support};
+use crate::input::retype::DEFAULT_PAUSE_MS;
 use crate::input::tap::TapDetector;
 use crate::state::{Color, HudColors, HudStyle, Ime, Snapshot, color_for_name, label_for_name};
 
@@ -107,6 +108,9 @@ pub struct TapConfig {
     /// When a double tap follows a run of letters, retype them in the new mode: cancel the
     /// composition or erase them first. Off by default, since it sends Esc or Backspace.
     pub retype: bool,
+    /// A pause between two letters longer than this, in milliseconds, ends the run that `retype`
+    /// would retype.
+    pub retype_pause_ms: u64,
 }
 
 impl Default for TapConfig {
@@ -118,6 +122,7 @@ impl Default for TapConfig {
             triple_ms: TapDetector::DEFAULT_TRIPLE_MS,
             hold_input: true,
             retype: false,
+            retype_pause_ms: DEFAULT_PAUSE_MS,
         }
     }
 }

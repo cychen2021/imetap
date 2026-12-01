@@ -288,6 +288,11 @@ fn typed(code: i64, flags: u64) -> Typed {
 }
 
 /// Feeds the run of letters to retype, when that is on.
+/// Sets the pause that ends a run of letters to retype.
+pub fn set_retype_pause(ms: u64) {
+    RETYPE.with(|r| r.borrow_mut().set_pause_ms(ms));
+}
+
 fn retype(update: impl FnOnce(&mut Retype)) {
     if RETYPE_ENABLED.with(Cell::get) {
         RETYPE.with(|r| update(&mut r.borrow_mut()));

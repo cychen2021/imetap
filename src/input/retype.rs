@@ -8,7 +8,7 @@
 //!
 //! A break ends the run. Most breaks clear it: any key that is not a letter, Backspace or Ctrl, a
 //! letter with Ctrl held, a click, a focus change and the toggle itself. Two breaks poison it
-//! instead, until the next clearing break: a pause longer than [`PAUSE_MS`] and a letter beyond
+//! instead, until the next clearing break: a pause longer than the set pause ([`DEFAULT_PAUSE_MS`] unless changed) and a letter beyond
 //! [`MAX_LETTERS`]. After them, the composition may hold more letters than the run, so cancelling
 //! it and replaying the run would lose some. A poisoned run gives nothing to retype.
 //!
@@ -22,8 +22,8 @@ use super::tap::Tap;
 
 /// The longest run that is retyped.
 pub const MAX_LETTERS: usize = 32;
-/// A pause between two keys of a run longer than this, in milliseconds, poisons it.
-pub const PAUSE_MS: u64 = 3000;
+/// The default for a pause between two keys of a run that poisons it, in milliseconds.
+pub const DEFAULT_PAUSE_MS: u64 = 500;
 
 /// One letter key, as the platform code needs it to replay it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -102,10 +102,12 @@ impl Drop for Letters {
 }
 
 /// The run being typed, and the one a double tap took.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Retype {
     run: Letters,
     poisoned: bool,
+    /// A pause between two keys of the run longer than this, in milliseconds, poisons it.
+    pause_ms: u64,
     ctrl_down: bool,
     /// Shift, Alt or Win is held, so a letter is a shortcut or a capital.
     modifier_down: bool,
@@ -115,7 +117,26 @@ pub struct Retype {
     taken: Option<Letters>,
 }
 
+impl Default for Retype {
+    fn default() -> Self {
+        Self {
+            run: Letters::default(),
+            poisoned: false,
+            pause_ms: DEFAULT_PAUSE_MS,
+            ctrl_down: false,
+            modifier_down: false,
+            last_at: 0,
+            taken: None,
+        }
+    }
+}
+
 impl Retype {
+    /// Sets the pause that poisons a run, in milliseconds.
+    pub fn set_pause_ms(&mut self, ms: u64) {
+        self.pause_ms = ms;
+    }
+
     /// Feeds a key press, at `now` in milliseconds. Call it after [`tap`](Self::tap) for the same
     /// event, so that a key that resolves a pending double tap starts the next run.
     pub fn key(&mut self, typed: Typed, now: u64) {
@@ -204,7 +225,7 @@ impl Retype {
     }
 
     fn check_pause(&mut self, now: u64) {
-        if self.run.len > 0 && now.saturating_sub(self.last_at) > PAUSE_MS {
+        if self.run.len > 0 && now.saturating_sub(self.last_at) > self.pause_ms {
             self.poison();
         }
     }
@@ -305,11 +326,11 @@ mod tests {
     fn a_pause_poisons_the_run_until_a_clearing_break() {
         let mut r = Retype::default();
         typed(&mut r, "NI", 0);
-        typed(&mut r, "HAO", 100 + PAUSE_MS + 1);
+        typed(&mut r, "HAO", 100 + DEFAULT_PAUSE_MS + 1);
         assert_eq!(double_tap(&mut r, 4000), "");
 
         typed(&mut r, "NI", 5000);
-        typed(&mut r, "HAO", 5100 + PAUSE_MS + 1);
+        typed(&mut r, "HAO", 5100 + DEFAULT_PAUSE_MS + 1);
         r.key(Typed::Break, 9000);
         typed(&mut r, "MA", 9100);
         assert_eq!(double_tap(&mut r, 9400), "MA");
@@ -319,7 +340,17 @@ mod tests {
     fn a_pause_before_the_double_tap_gives_nothing() {
         let mut r = Retype::default();
         typed(&mut r, "NIHAO", 0);
-        assert_eq!(double_tap(&mut r, 400 + PAUSE_MS + 1), "");
+        assert_eq!(double_tap(&mut r, 400 + DEFAULT_PAUSE_MS + 1), "");
+    }
+
+    #[test]
+    fn the_pause_can_be_set() {
+        let mut r = Retype::default();
+        r.set_pause_ms(3000);
+        typed(&mut r, "NIHAO", 0);
+        assert_eq!(double_tap(&mut r, 2000), "NIHAO");
+        typed(&mut r, "NIHAO", 10_000);
+        assert_eq!(double_tap(&mut r, 14_000), "");
     }
 
     #[test]

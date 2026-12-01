@@ -120,6 +120,7 @@ pub fn run(config: Config) -> Result<()> {
     let tap = TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms);
     TAP.with(|t| *t.borrow_mut() = tap);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
+    hooks::set_retype_pause(config.tap.retype_pause_ms);
     hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
     let hud = &config.hud;
     hooks::set_hud_onset((hud.enabled && hud.on_typing_onset).then_some(hud.typing_pause_secs));
