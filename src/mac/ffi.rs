@@ -81,6 +81,7 @@ unsafe extern "C" {
     fn TISSelectInputSource(source: CFTypeRef) -> i32;
 
     fn CFRelease(cf: CFTypeRef);
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFArrayGetCount(array: CFArrayRef) -> CFIndex;
     fn CFArrayGetValueAtIndex(array: CFArrayRef, index: CFIndex) -> CFTypeRef;
     fn CFStringGetCString(
@@ -457,32 +458,43 @@ fn ax_bounds(element: CFTypeRef, range: CFRange) -> Option<CGRect> {
 /// The focused element is asked of the frontmost app first: the system-wide element cannot reach
 /// it in some apps, Safari among them. The system-wide element is the fallback, for a text field
 /// of another process (Spotlight), unless the app took the whole timeout.
-pub fn focused_caret() -> Option<ScreenRect> {
+///
+/// With `search`, for an app that builds its accessibility tree on demand, a focused element with
+/// no text is searched for the field inside it that has the focus (`focused_inside`).
+pub fn focused_caret(search: bool) -> Option<ScreenRect> {
     let start = Instant::now();
     let pid = frontmost_pid();
     let from_app = (pid > 0)
         .then(|| {
             // SAFETY: creates an element for the application, released by `Owned`.
             let app = Owned(unsafe { AXUIElementCreateApplication(pid as i32) });
-            focused_caret_of(app)
+            focused_caret_of(app, search)
         })
         .flatten();
     if from_app.is_some() || start.elapsed().as_secs_f32() >= AX_TIMEOUT_SECS {
         return from_app;
     }
     // SAFETY: the system-wide element is ours and released by `Owned`.
-    focused_caret_of(Owned(unsafe { AXUIElementCreateSystemWide() }))
+    focused_caret_of(Owned(unsafe { AXUIElementCreateSystemWide() }), false)
 }
 
 /// `focused_caret` asked of `root`, the system-wide element or an application's.
-fn focused_caret_of(root: Owned) -> Option<ScreenRect> {
+fn focused_caret_of(root: Owned, search: bool) -> Option<ScreenRect> {
     if root.0.is_null() {
         return None;
     }
     // SAFETY: sets the timeout of requests made through this element, a local CF object.
     unsafe { AXUIElementSetMessagingTimeout(root.0, AX_TIMEOUT_SECS) };
     let focused = ax_attribute(root.0, c"AXFocusedUIElement")?;
-    let range_value = ax_attribute(focused.0, c"AXSelectedTextRange")?;
+    let (focused, range_value) = match ax_attribute(focused.0, c"AXSelectedTextRange") {
+        Some(range) => (focused, range),
+        None if search => {
+            let inside = focused_inside(&focused)?;
+            let range = ax_attribute(inside.0, c"AXSelectedTextRange")?;
+            (inside, range)
+        }
+        None => return None,
+    };
     let mut range = CFRange::default();
     // SAFETY: reads a CFRange out of the AXValue into a local.
     let ok = unsafe {
@@ -546,6 +558,49 @@ fn focused_caret_of(root: Owned) -> Option<ScreenRect> {
         width: 1.0,
         height: LINE_POINTS.min(frame.y + frame.height - y),
     }))
+}
+
+/// How many elements `focused_inside` looks at, at most, and for how long.
+const FOCUS_SEARCH_LIMIT: usize = 500;
+const FOCUS_SEARCH_SECS: f32 = 0.1;
+
+/// The element inside `root` that has the focus and a text selection. For some seconds after its
+/// accessibility started, Firefox names its whole window as the focused element, while the field
+/// inside it that has the focus already says so (`AXFocused`).
+fn focused_inside(root: &Owned) -> Option<Owned> {
+    let start = Instant::now();
+    let mut stack = ax_children(root.0);
+    stack.reverse();
+    let mut seen = 0;
+    while let Some(element) = stack.pop() {
+        seen += 1;
+        if seen > FOCUS_SEARCH_LIMIT || start.elapsed().as_secs_f32() > FOCUS_SEARCH_SECS {
+            return None;
+        }
+        let focused = ax_attribute(element.0, c"AXFocused").is_some_and(|value| {
+            // SAFETY: compares the value with a static CF constant, without touching either.
+            unsafe { value.0 == kCFBooleanTrue }
+        });
+        if focused && ax_attribute(element.0, c"AXSelectedTextRange").is_some() {
+            return Some(element);
+        }
+        stack.extend(ax_children(element.0).into_iter().rev());
+    }
+    None
+}
+
+/// The children of an Accessibility element, each with a reference of its own.
+fn ax_children(element: CFTypeRef) -> Vec<Owned> {
+    let Some(children) = ax_attribute(element, c"AXChildren") else {
+        return Vec::new();
+    };
+    // SAFETY: `children` is a CFArray of AXUIElements, and each one is retained before it is kept,
+    // to be released by `Owned`.
+    unsafe {
+        (0..CFArrayGetCount(children.0))
+            .map(|i| Owned(CFRetain(CFArrayGetValueAtIndex(children.0, i))))
+            .collect()
+    }
 }
 
 /// Turns on the accessibility of the app `pid`, a Chromium, Electron or Firefox app

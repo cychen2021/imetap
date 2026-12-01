@@ -670,7 +670,7 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         present(state, snapshot, None);
         return;
     }
-    let ax = ffi::focused_caret();
+    let ax = ffi::focused_caret(ffi::frontmost_lazy_accessibility().is_some());
     let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
     // An app that builds its accessibility tree only on demand is asked again while it builds it.
     let woke = ax.is_none()
@@ -714,7 +714,7 @@ fn retry_caret() {
             return;
         }
         // The app in front changed in the meantime.
-        let ax = ffi::focused_caret().filter(|_| ffi::frontmost_pid() == pid);
+        let ax = ffi::focused_caret(true).filter(|_| ffi::frontmost_pid() == pid);
         let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
         debug::log(|| format!("caret retry {tries} ax={ax:?} place={origin:?}"));
         let moved = ffi::frontmost_pid() != pid;
