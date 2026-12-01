@@ -3,10 +3,10 @@
 //!
 //! Five sources, in order: `GetGUIThreadInfo` (Win32 edit controls and apps that move the system
 //! caret), MSAA `OBJID_CARET` (Chromium and Firefox answer it), the selection of the UI Automation
-//! text pattern (WinUI, Word, Windows Terminal), the caret that Mingkuai's text service reported
-//! when Mingkuai is the input method (it sees the caret of IMM32 apps too), and for WezTerm, which
-//! answers none of the system sources, `wezterm cli` (`hud.wezterm_caret`, `hud/wezterm.rs`). The first that gives a believable caret
-//! wins. All but the first talk to the app, which may be slow, so this runs on the worker.
+//! text pattern (WinUI, Word, Windows Terminal), for WezTerm, which answers none of the system
+//! sources, `wezterm cli` (`hud.wezterm_caret`, `hud/wezterm.rs`), and the caret that Mingkuai's
+//! text service reported when Mingkuai is the input method (it sees the caret of IMM32 apps too).
+//! The first that gives a believable caret wins. All but the first talk to the app, which may be slow, so this runs on the worker.
 //!
 //! It works in physical pixels: the calling thread is made per-monitor DPI aware while it runs, so
 //! that every source and the monitor's work area agree, whatever the DPI of the monitor.
@@ -85,19 +85,21 @@ pub fn locate(
                 return place;
             }
         }
-        if mingkuai && let Some(caret) = mingkuai_caret(tried) {
-            let place = place_for(caret, "mingkuai");
-            tried.push(format!("mingkuai={caret:?}"));
+        // WezTerm before Mingkuai: WezTerm tells the input method its cursor only while one types,
+        // so the caret that Mingkuai keeps for it is stale after a switch back to it.
+        if wezterm && let Some(caret) = wezterm_cursor(tried) {
+            let place = place_for(caret, "wezterm");
+            tried.push(format!("wezterm={caret:?}"));
             if place.is_some() {
                 return place;
             }
         }
-        if !wezterm {
+        if !mingkuai {
             return None;
         }
-        let caret = wezterm_cursor(tried)?;
-        let place = place_for(caret, "wezterm");
-        tried.push(format!("wezterm={caret:?}"));
+        let caret = mingkuai_caret(tried)?;
+        let place = place_for(caret, "mingkuai");
+        tried.push(format!("mingkuai={caret:?}"));
         place
     })();
     // SAFETY: restores the awareness saved above.

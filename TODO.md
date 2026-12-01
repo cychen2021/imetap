@@ -31,6 +31,7 @@ Run `imetap config set hud.position adhere`, start `imetapd --debug`, and read t
 - [x] A hung app does not stall imetap (the Accessibility request times out after 0.2 s).
 - [x] In WezTerm, with `hud.wezterm_caret` on, the tag lands at the cursor (the `caret wezterm` line), in a split pane too, and a showing that comes during the lookup replaces it. The lookup takes about 30 ms.
 - [x] With Mingkuai as the input method and a `mingkuaid` that has `get_caret`, an app that tells Accessibility nothing gets the tag at the caret (the `source=mingkuai` line). Tested in WezTerm with `hud.wezterm_caret` off, after a fix in Mingkuai (4343788). WezTerm tells Mingkuai its caret only from the first key after a switch to it, so a showing at the switch itself gets the box there.
+- [ ] With Mingkuai as the input method and `hud.wezterm_caret` on, type in another app, switch to WezTerm and toggle the mode: the tag lands at the WezTerm cursor (`source=wezterm`), not where Mingkuai last saw a caret.
 
 ### `hud.on_typing_onset`
 

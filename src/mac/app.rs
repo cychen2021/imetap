@@ -695,7 +695,7 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
             }
             now || recently_woken(app.pid)
         });
-    // Mingkuai's own report, for the apps that tell Accessibility nothing, and then WezTerm.
+    // WezTerm, and then Mingkuai's own report, for the apps that tell Accessibility nothing.
     let mingkuai = origin.is_none() && snapshot.ime == Ime::Mingkuai;
     let wezterm = (origin.is_none() && state.config.hud.wezterm_caret)
         .then(ffi::frontmost_wezterm)
@@ -774,7 +774,7 @@ enum Found {
     Nothing,
 }
 
-/// Asks Mingkuai (when `mingkuai`) and then WezTerm (`wezterm`: its program) for the caret of the
+/// Asks WezTerm (`wezterm`: its program) and then Mingkuai (when `mingkuai`) for the caret of the
 /// app `pid` on a thread of its own, since both talk to another process: `wezterm cli` takes a
 /// tenth of a second or more, and a hung server half a second, long enough for macOS to switch the
 /// event tap off. The main queue then shows the HUD for showing number `ask`, the tag at the caret
@@ -788,25 +788,26 @@ fn locate_off_main(
 ) {
     thread::spawn(move || {
         let mut errors = Vec::new();
-        let reported = if mingkuai {
-            mingkuai::caret()
-                .inspect_err(|e| errors.push(format!("mingkuai: {e:#}")))
+        // WezTerm before Mingkuai: WezTerm tells the input method its cursor only while one types,
+        // so the caret that Mingkuai keeps for it is stale after a switch back to it.
+        let cursor = wezterm.and_then(|(_, gui)| {
+            wezterm::query(&gui, pid as u32)
+                .inspect_err(|e| errors.push(format!("wezterm: {e:#}")))
                 .ok()
-                .flatten()
-                .filter(|c| u64::from(c.pid) == pid)
-                .map(|c| c.rect)
-        } else {
-            None
-        };
-        let found = match (reported, wezterm) {
-            (Some(rect), _) => Found::Caret(rect),
-            (None, Some((_, gui))) => match wezterm::query(&gui, pid as u32) {
-                Ok(cursor) => Found::Wezterm(cursor),
-                Err(e) => {
-                    errors.push(format!("wezterm: {e:#}"));
-                    Found::Nothing
-                }
-            },
+        });
+        let reported = (cursor.is_none() && mingkuai)
+            .then(|| {
+                mingkuai::caret()
+                    .inspect_err(|e| errors.push(format!("mingkuai: {e:#}")))
+                    .ok()
+                    .flatten()
+            })
+            .flatten()
+            .filter(|c| u64::from(c.pid) == pid)
+            .map(|c| c.rect);
+        let found = match (cursor, reported) {
+            (Some(cursor), _) => Found::Wezterm(cursor),
+            (None, Some(rect)) => Found::Caret(rect),
             (None, None) => Found::Nothing,
         };
         ffi::run_on_main(move || {
