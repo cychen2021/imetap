@@ -363,6 +363,8 @@ const AX_VALUE_CF_RANGE: u32 = 4;
 /// How long an app may take to answer an Accessibility request for the caret, in seconds. A hung
 /// app must not stall the main run loop.
 const AX_TIMEOUT_SECS: f32 = 0.2;
+/// The height of a caret that Accessibility places but does not size: one line of text.
+const LINE_POINTS: f64 = 24.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -448,7 +450,8 @@ fn ax_bounds(element: CFTypeRef, range: CFRange) -> Option<CGRect> {
 /// The text caret of the focused element, from its selected text range and
 /// `kAXBoundsForRangeParameterizedAttribute`, in points from the top-left corner of the primary
 /// screen. A bare caret often has bounds with no height, so the character before it stands in and
-/// the caret is its right edge. `None` when the focused element has no text or does not answer.
+/// the caret is its right edge. Failing that, the frame of the element places it. `None` when the
+/// focused element has no text or does not answer.
 ///
 /// The focused element is asked of the frontmost app first: the system-wide element cannot reach
 /// it in some apps, Safari among them. The system-wide element is the fallback, for a text field
@@ -502,7 +505,8 @@ fn focused_caret_of(root: Owned) -> Option<ScreenRect> {
         location: range.location + range.length,
         length: 0,
     };
-    if let Some(rect) = ax_bounds(focused.0, end).filter(|r| r.height > 0.0) {
+    let at_end = ax_bounds(focused.0, end);
+    if let Some(rect) = at_end.filter(|r| r.height > 0.0) {
         return Some(to_rect(rect));
     }
     if end.location > 0 {
@@ -519,7 +523,28 @@ fn focused_caret_of(root: Owned) -> Option<ScreenRect> {
             }));
         }
     }
-    None
+    // Chromium gives a caret with no height in an empty field, at the right place, and no caret
+    // at all in its address bar, only a point in a corner of the screen. The frame of the field
+    // tells the two apart, and stands in for the caret that is missing: a caret at its left edge.
+    let frame = ax_frame(focused.0).filter(|f| f.width > 0.0 && f.height > 0.0)?;
+    let inside = |r: &CGRect| {
+        r.x >= frame.x
+            && r.x <= frame.x + frame.width
+            && r.y >= frame.y
+            && r.y < frame.y + frame.height
+    };
+    let (x, y) = match at_end.filter(inside) {
+        Some(point) => (point.x, point.y),
+        // Only a field of one line: the left edge of a document is no place for its caret.
+        None if frame.height <= 2.0 * LINE_POINTS => (frame.x, frame.y),
+        None => return None,
+    };
+    Some(to_rect(CGRect {
+        x,
+        y,
+        width: 1.0,
+        height: LINE_POINTS.min(frame.y + frame.height - y),
+    }))
 }
 
 /// Turns on the accessibility of the app `pid` when it tells no focused element, so that its
@@ -566,8 +591,20 @@ pub fn focused_window_frame(pid: u64) -> Option<ScreenRect> {
     // SAFETY: sets the timeout of requests made through this element, a local CF object.
     unsafe { AXUIElementSetMessagingTimeout(app.0, AX_TIMEOUT_SECS) };
     let window = ax_attribute(app.0, c"AXFocusedWindow")?;
-    let position = ax_attribute(window.0, c"AXPosition")?;
-    let size = ax_attribute(window.0, c"AXSize")?;
+    let frame = ax_frame(window.0)?;
+    Some(ScreenRect {
+        left: frame.x.round() as i32,
+        top: frame.y.round() as i32,
+        right: (frame.x + frame.width).round() as i32,
+        bottom: (frame.y + frame.height).round() as i32,
+    })
+}
+
+/// The frame of `element`, from its position and size, in points from the top-left corner of the
+/// primary screen.
+fn ax_frame(element: CFTypeRef) -> Option<CGRect> {
+    let position = ax_attribute(element, c"AXPosition")?;
+    let size = ax_attribute(element, c"AXSize")?;
     let mut origin = CGPoint::default();
     let mut extent = CGSize::default();
     // SAFETY: reads a CGPoint and a CGSize out of their AXValues into locals.
@@ -582,11 +619,11 @@ pub fn focused_window_frame(pid: u64) -> Option<ScreenRect> {
             &mut extent as *mut CGSize as *mut c_void,
         )
     };
-    ok.then(|| ScreenRect {
-        left: origin.x.round() as i32,
-        top: origin.y.round() as i32,
-        right: (origin.x + extent.width).round() as i32,
-        bottom: (origin.y + extent.height).round() as i32,
+    ok.then_some(CGRect {
+        x: origin.x,
+        y: origin.y,
+        width: extent.width,
+        height: extent.height,
     })
 }
 
