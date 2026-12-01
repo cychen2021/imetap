@@ -23,7 +23,7 @@ Run `imetap config set hud.position adhere`, start `imetapd --debug`, and read t
 
 - [x] The tag shows below and right of the caret in TextEdit, Safari, Chrome, Firefox, VS Code, Terminal and Word. Note which apps fall back to the box. Found: TextEdit, Safari, Terminal. The box: Edge (Chrome is not installed), Firefox, VS Code, Word, which give no caret without their accessibility turned on.
 - [x] Edge, after a restart of it, gets the tag once imetap turns its accessibility on (`ffi::wake_accessibility`, the `caret woke` line).
-- [ ] VS Code, VS Code - Insiders (Electron, `AXManualAccessibility`) and Firefox (`AXEnhancedUserInterface`, told by `XUL`) get the tag the same way, also right after they start. VS Code puts it at the start of the line of the cursor.
+- [x] VS Code, VS Code - Insiders (Electron, `AXManualAccessibility`, with `"editor.editContext": false`) and Firefox (`AXEnhancedUserInterface`, told by `XUL`) get the tag the same way, also right after they start.
 - [x] It fades like the box, is click-through and never takes the focus.
 - [x] Near the screen edges and the Dock it stays on screen, and goes above the caret at the bottom.
 - [x] On a second screen (above, below or beside the primary one) it lands at the caret. Tested beside and above-left. No screen below was at hand.

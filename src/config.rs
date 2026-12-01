@@ -196,7 +196,7 @@ pub enum HudPosition {
     /// The big box near the bottom of the screen.
     #[default]
     Default,
-    /// A small tag just below and to the right of the text caret. Where the caret cannot be found,
+    /// A small tag just above and to the right of the text caret. Where the caret cannot be found,
     /// that showing falls back to `Default`.
     Adhere,
 }

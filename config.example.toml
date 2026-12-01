@@ -60,7 +60,8 @@ fade_out_ms = 250
 # 0.05 (almost invisible) to 1.0 (opaque).
 opacity = 0.85
 # Where it shows: "default" for the box near the bottom of the screen, "adhere" for a small tag just
-# below and to the right of the text caret. Where the caret cannot be found, that showing uses the box.
+# above and to the right of the text caret. Where the caret cannot be found, that showing uses the box.
+# VS Code needs "editor.editContext": false in its settings.json for the tag to reach its cursor.
 position = "default"
 # With position = "adhere", ask WezTerm for its cursor through `wezterm cli`, since WezTerm shows it
 # to no caret source of the system. Each showing in WezTerm then runs two short `wezterm cli` calls.

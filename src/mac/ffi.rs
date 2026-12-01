@@ -82,6 +82,8 @@ unsafe extern "C" {
 
     fn CFRelease(cf: CFTypeRef);
     fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
+    fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> bool;
+    fn CFNumberGetValue(number: CFTypeRef, kind: CFIndex, value: *mut c_void) -> bool;
     fn CFArrayGetCount(array: CFArrayRef) -> CFIndex;
     fn CFArrayGetValueAtIndex(array: CFArrayRef, index: CFIndex) -> CFTypeRef;
     fn CFStringGetCString(
@@ -365,6 +367,8 @@ const AX_VALUE_CF_RANGE: u32 = 4;
 /// How long an app may take to answer an Accessibility request for the caret, in seconds. A hung
 /// app must not stall the main run loop.
 const AX_TIMEOUT_SECS: f32 = 0.2;
+/// `kCFNumberCFIndexType`.
+const CF_NUMBER_CF_INDEX: CFIndex = 14;
 /// The height of a caret that Accessibility places but does not size: one line of text.
 const LINE_POINTS: f64 = 24.0;
 
@@ -478,7 +482,8 @@ pub fn focused_caret(search: bool) -> Option<ScreenRect> {
     focused_caret_of(Owned(unsafe { AXUIElementCreateSystemWide() }), false)
 }
 
-/// `focused_caret` asked of `root`, the system-wide element or an application's.
+/// `focused_caret` asked of `root`, the system-wide element or an application's. With `search`,
+/// a focused element that gives no caret is searched for a field inside it that has the focus.
 fn focused_caret_of(root: Owned, search: bool) -> Option<ScreenRect> {
     if root.0.is_null() {
         return None;
@@ -486,27 +491,41 @@ fn focused_caret_of(root: Owned, search: bool) -> Option<ScreenRect> {
     // SAFETY: sets the timeout of requests made through this element, a local CF object.
     unsafe { AXUIElementSetMessagingTimeout(root.0, AX_TIMEOUT_SECS) };
     let focused = ax_attribute(root.0, c"AXFocusedUIElement")?;
-    let (focused, range_value) = match ax_attribute(focused.0, c"AXSelectedTextRange") {
-        Some(range) => (focused, range),
-        None if search => {
-            let inside = focused_inside(&focused)?;
-            let range = ax_attribute(inside.0, c"AXSelectedTextRange")?;
-            (inside, range)
-        }
-        None => return None,
-    };
-    let mut range = CFRange::default();
-    // SAFETY: reads a CFRange out of the AXValue into a local.
-    let ok = unsafe {
-        AXValueGetValue(
-            range_value.0,
-            AX_VALUE_CF_RANGE,
-            &mut range as *mut CFRange as *mut c_void,
-        )
-    };
-    if !ok {
+    if let Some(caret) = caret_of(&focused, search) {
+        return Some(caret);
+    }
+    if !search {
         return None;
     }
+    caret_of(&focused_inside(&focused)?, true)
+}
+
+/// The caret of the text field `element`. A field with no selected text range gives `None`, or with
+/// `lenient` a caret at the end of its text: for some seconds after its accessibility started,
+/// Firefox tells no selection in the field that has the focus.
+fn caret_of(element: &Owned, lenient: bool) -> Option<ScreenRect> {
+    let range = match ax_attribute(element.0, c"AXSelectedTextRange") {
+        Some(value) => {
+            let mut range = CFRange::default();
+            // SAFETY: reads a CFRange out of the AXValue into a local.
+            let ok = unsafe {
+                AXValueGetValue(
+                    value.0,
+                    AX_VALUE_CF_RANGE,
+                    &mut range as *mut CFRange as *mut c_void,
+                )
+            };
+            if !ok {
+                return None;
+            }
+            range
+        }
+        None if lenient && is_text_field(element) => CFRange {
+            location: ax_count(element, c"AXNumberOfCharacters").unwrap_or(0),
+            length: 0,
+        },
+        None => return None,
+    };
     let to_rect = |r: CGRect| ScreenRect {
         left: r.x.round() as i32,
         top: r.y.round() as i32,
@@ -518,7 +537,7 @@ fn focused_caret_of(root: Owned, search: bool) -> Option<ScreenRect> {
         location: range.location + range.length,
         length: 0,
     };
-    let at_end = ax_bounds(focused.0, end);
+    let at_end = ax_bounds(element.0, end);
     if let Some(rect) = at_end.filter(|r| r.height > 0.0) {
         return Some(to_rect(rect));
     }
@@ -527,7 +546,7 @@ fn focused_caret_of(root: Owned, search: bool) -> Option<ScreenRect> {
             location: end.location - 1,
             length: 1,
         };
-        if let Some(rect) = ax_bounds(focused.0, before).filter(|r| r.height > 0.0) {
+        if let Some(rect) = ax_bounds(element.0, before).filter(|r| r.height > 0.0) {
             let right = rect.x + rect.width;
             return Some(to_rect(CGRect {
                 x: right,
@@ -539,7 +558,7 @@ fn focused_caret_of(root: Owned, search: bool) -> Option<ScreenRect> {
     // Chromium gives a caret with no height in an empty field, at the right place, and no caret
     // at all in its address bar, only a point in a corner of the screen. The frame of the field
     // tells the two apart, and stands in for the caret that is missing: a caret at its left edge.
-    let frame = ax_frame(focused.0).filter(|f| f.width > 0.0 && f.height > 0.0)?;
+    let frame = ax_frame(element.0).filter(|f| f.width > 0.0 && f.height > 0.0)?;
     let inside = |r: &CGRect| {
         r.x >= frame.x
             && r.x <= frame.x + frame.width
@@ -560,13 +579,42 @@ fn focused_caret_of(root: Owned, search: bool) -> Option<ScreenRect> {
     }))
 }
 
+/// Whether `element` is a field that takes text, by its role.
+fn is_text_field(element: &Owned) -> bool {
+    let Some(role) = ax_attribute(element.0, c"AXRole") else {
+        return false;
+    };
+    [c"AXTextField", c"AXTextArea", c"AXComboBox"]
+        .iter()
+        .any(|name| {
+            let name = Owned(cfstring(name));
+            // SAFETY: compares two live CFStrings.
+            unsafe { CFEqual(role.0, name.0) }
+        })
+}
+
+/// A number attribute of `element`.
+fn ax_count(element: &Owned, name: &CStr) -> Option<CFIndex> {
+    let value = ax_attribute(element.0, name)?;
+    let mut number: CFIndex = 0;
+    // SAFETY: reads a CFNumber into a local of the matching size.
+    let ok = unsafe {
+        CFNumberGetValue(
+            value.0,
+            CF_NUMBER_CF_INDEX,
+            &mut number as *mut CFIndex as *mut c_void,
+        )
+    };
+    ok.then_some(number)
+}
+
 /// How many elements `focused_inside` looks at, at most, and for how long.
 const FOCUS_SEARCH_LIMIT: usize = 500;
 const FOCUS_SEARCH_SECS: f32 = 0.1;
 
-/// The element inside `root` that has the focus and a text selection. For some seconds after its
-/// accessibility started, Firefox names its whole window as the focused element, while the field
-/// inside it that has the focus already says so (`AXFocused`).
+/// The text field inside `root` that has the focus. For some seconds after its accessibility
+/// started, Firefox names its whole window as the focused element, while the field inside it that
+/// has the focus already says so (`AXFocused`).
 fn focused_inside(root: &Owned) -> Option<Owned> {
     let start = Instant::now();
     let mut stack = ax_children(root.0);
@@ -581,7 +629,10 @@ fn focused_inside(root: &Owned) -> Option<Owned> {
             // SAFETY: compares the value with a static CF constant, without touching either.
             unsafe { value.0 == kCFBooleanTrue }
         });
-        if focused && ax_attribute(element.0, c"AXSelectedTextRange").is_some() {
+        if focused
+            && (ax_attribute(element.0, c"AXSelectedTextRange").is_some()
+                || is_text_field(&element))
+        {
             return Some(element);
         }
         stack.extend(ax_children(element.0).into_iter().rev());
