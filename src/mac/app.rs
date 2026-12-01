@@ -45,6 +45,9 @@ const HOLD_TIMEOUT_SECS: f64 = 2.5;
 /// server may not be up yet.
 const STARTUP_ATTEMPTS: u32 = 10;
 const STARTUP_RETRY_SECS: f64 = 1.0;
+/// How long a showing waits for an app to build its accessibility tree after it was woken, before
+/// the caret is asked again.
+const CARET_RETRY_SECS: f64 = 0.4;
 
 struct State {
     mtm: MainThreadMarker,
@@ -71,6 +74,8 @@ thread_local! {
     pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
     /// The number of the last showing, which a caret lookup on its way checks.
     static CARET_ASK: Cell<u64> = const { Cell::new(0) };
+    /// The showing put off for `retry_caret`: its snapshot, its number and the app in front.
+    static CARET_RETRY: Cell<Option<(Snapshot, u64, u64)>> = const { Cell::new(None) };
     /// The next probe shows the HUD even if nothing changed.
     static REMIND_PENDING: Cell<bool> = const { Cell::new(false) };
     /// Where a focus change may lead to a restore of the input state, set after each reading.
@@ -659,7 +664,8 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
     }
     let ax = ffi::focused_caret();
     let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
-    // An app that builds its accessibility tree only on demand has the caret from the next showing.
+    // An app that builds its accessibility tree only on demand, or has not built it for a new page
+    // yet, is asked again a moment later.
     let woke = ax.is_none() && ffi::wake_accessibility(ffi::frontmost_pid());
     // Mingkuai's own report, for the apps that tell Accessibility nothing, and then WezTerm.
     let mingkuai = origin.is_none() && snapshot.ime == Ime::Mingkuai;
@@ -675,9 +681,34 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
     });
     if mingkuai || wezterm.is_some() {
         locate_off_main(snapshot, ask, ffi::frontmost_pid(), mingkuai, wezterm);
+    } else if woke {
+        CARET_RETRY.set(Some((snapshot, ask, ffi::frontmost_pid())));
+        ffi::schedule_once(CARET_RETRY_SECS, retry_caret);
     } else {
         present(state, snapshot, origin);
     }
+}
+
+/// Asks Accessibility for the caret once more, for the showing that `show_hud` put off after it
+/// woke the accessibility of the app in front, and shows the HUD, the tag or the box.
+fn retry_caret() {
+    let Some((snapshot, ask, pid)) = CARET_RETRY.take() else {
+        return;
+    };
+    STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = s.as_mut() else { return };
+        if CARET_ASK.with(Cell::get) != ask {
+            return;
+        }
+        // The app in front changed in the meantime.
+        let ax = ffi::focused_caret().filter(|_| ffi::frontmost_pid() == pid);
+        let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
+        debug::log(|| format!("caret retry ax={ax:?} place={origin:?}"));
+        present(state, snapshot, origin);
+    });
 }
 
 /// Shows the tag at `origin`, or the box when there is none, and starts the fade.
