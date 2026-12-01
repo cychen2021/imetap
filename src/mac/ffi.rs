@@ -603,14 +603,16 @@ fn ax_children(element: CFTypeRef) -> Vec<Owned> {
     }
 }
 
-/// Turns on the accessibility of the app `pid`, a Chromium, Electron or Firefox app
+/// Turns on the accessibility of `app`, a Chromium, Electron or Firefox app
 /// (`frontmost_lazy_accessibility`), so that its caret can be read. Such an app builds its
 /// accessibility tree only when a client asks for it: Electron through `AXManualAccessibility`,
 /// Chromium and Firefox through `AXEnhancedUserInterface`, the attribute that VoiceOver sets.
 /// Returns whether the tree may still be on its way: the attribute was off, or the app tells no
-/// focused element yet. With `again`, an attribute that is on but leaves no focused element is set
-/// once more. Edge takes about 1.3 s to build the tree, so the caret is not there for this lookup.
-pub fn wake_accessibility(pid: u64, again: bool) -> bool {
+/// focused element yet. With `again`, Chromium's attribute that is on but leaves no focused element
+/// is set once more. Edge takes about 1.3 s to build the tree, so the caret is not there for this
+/// lookup.
+pub fn wake_accessibility(app: LazyApp, again: bool) -> bool {
+    let LazyApp { pid, gecko } = app;
     if pid == 0 {
         return false;
     }
@@ -645,9 +647,15 @@ pub fn wake_accessibility(pid: u64, again: bool) -> bool {
     // Chromium takes `AXEnhancedUserInterface` but answers with an error all the same, so its
     // status tells nothing. It acts only on a change of the value, and a wake while it was still
     // starting up leaves the value on but the web pages without a tree, so it is turned off first.
+    // Firefox, though, loses the text selection of its fields when the value is turned off and on
+    // while its accessibility starts, and keeps no focused element for some seconds after the
+    // wake, so it is only waited for.
     if is_on(c"AXEnhancedUserInterface") {
         if !(again && unfocused()) {
             return false;
+        }
+        if gecko {
+            return true;
         }
         set(c"AXEnhancedUserInterface", false);
     }
@@ -1166,11 +1174,20 @@ pub fn frontmost_wezterm() -> Option<(u64, PathBuf)> {
 /// The bundle id of WezTerm.
 const WEZTERM_BUNDLE_ID: &str = "com.github.wez.wezterm";
 
-/// The process ID of the frontmost application when it builds its accessibility tree only on
-/// demand: an app built on Chromium (a browser such as Edge or Chrome, or an Electron app such as
-/// VS Code), which the `<name> Framework.framework` in its bundle tells, or on Firefox's Gecko,
-/// which its `XUL` library tells.
-pub fn frontmost_lazy_accessibility() -> Option<u64> {
+/// An app that builds its accessibility tree only on demand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LazyApp {
+    /// Its process ID.
+    pub pid: u64,
+    /// Built on Firefox's Gecko, not on Chromium.
+    pub gecko: bool,
+}
+
+/// The frontmost application when it builds its accessibility tree only on demand: an app built
+/// on Chromium (a browser such as Edge or Chrome, or an Electron app such as VS Code), which the
+/// `<name> Framework.framework` in its bundle tells, or on Firefox's Gecko, which its `XUL` library
+/// tells.
+pub fn frontmost_lazy_accessibility() -> Option<LazyApp> {
     let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
     let bundle = PathBuf::from(app.bundleURL()?.path()?.to_string());
     let gecko = || bundle.join("Contents/MacOS/XUL").exists();
@@ -1184,7 +1201,12 @@ pub fn frontmost_lazy_accessibility() -> Option<u64> {
             })
         })
     };
-    (gecko() || chromium()).then(|| app.processIdentifier() as u64)
+    let pid = app.processIdentifier() as u64;
+    if gecko() {
+        Some(LazyApp { pid, gecko: true })
+    } else {
+        chromium().then_some(LazyApp { pid, gecko: false })
+    }
 }
 
 /// The executable name of the frontmost application, or an empty string when there is none.

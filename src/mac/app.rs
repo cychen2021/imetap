@@ -557,11 +557,11 @@ fn wake_accessibility() {
     if adhere != Some(true) {
         return;
     }
-    let Some(pid) = ffi::frontmost_lazy_accessibility() else {
+    let Some(app) = ffi::frontmost_lazy_accessibility() else {
         return;
     };
-    if ffi::wake_accessibility(pid, false) {
-        WOKEN.set(Some((pid, Instant::now())));
+    if ffi::wake_accessibility(app, false) {
+        WOKEN.set(Some((app.pid, Instant::now())));
         debug::log(|| format!("caret woke the accessibility of {}", ffi::frontmost_exe()));
     }
 }
@@ -688,12 +688,12 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
     let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
     // An app that builds its accessibility tree only on demand is asked again while it builds it.
     let woke = ax.is_none()
-        && lazy.is_some_and(|pid| {
-            let now = ffi::wake_accessibility(pid, true);
+        && lazy.is_some_and(|app| {
+            let now = ffi::wake_accessibility(app, true);
             if now {
-                WOKEN.set(Some((pid, Instant::now())));
+                WOKEN.set(Some((app.pid, Instant::now())));
             }
-            now || recently_woken(pid)
+            now || recently_woken(app.pid)
         });
     // Mingkuai's own report, for the apps that tell Accessibility nothing, and then WezTerm.
     let mingkuai = origin.is_none() && snapshot.ime == Ime::Mingkuai;
