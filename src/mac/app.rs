@@ -540,8 +540,8 @@ fn focus_changed() {
 }
 
 /// With `hud.position = "adhere"`, turns on the accessibility of the app in front, a moment after
-/// it came there, when it is a Chromium or Electron app, which builds its tree only on demand, so
-/// that the caret is there by the time the HUD shows.
+/// it came there, when it is a Chromium, Electron or Firefox app, which builds its tree only on
+/// demand, so that the caret is there by the time the HUD shows.
 fn wake_accessibility() {
     let adhere = STATE.with(|s| {
         s.try_borrow().ok().and_then(|s| {
@@ -552,7 +552,7 @@ fn wake_accessibility() {
     if adhere != Some(true) {
         return;
     }
-    let Some(pid) = ffi::frontmost_chromium() else {
+    let Some(pid) = ffi::frontmost_lazy_accessibility() else {
         return;
     };
     if ffi::wake_accessibility(pid, false) {
@@ -674,7 +674,8 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
     let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
     // An app that builds its accessibility tree only on demand is asked again while it builds it.
     let woke = ax.is_none()
-        && ffi::frontmost_chromium().is_some_and(|pid| ffi::wake_accessibility(pid, true));
+        && ffi::frontmost_lazy_accessibility()
+            .is_some_and(|pid| ffi::wake_accessibility(pid, true));
     // Mingkuai's own report, for the apps that tell Accessibility nothing, and then WezTerm.
     let mingkuai = origin.is_none() && snapshot.ime == Ime::Mingkuai;
     let wezterm = (origin.is_none() && state.config.hud.wezterm_caret)

@@ -548,12 +548,13 @@ fn focused_caret_of(root: Owned) -> Option<ScreenRect> {
     }))
 }
 
-/// Turns on the accessibility of the app `pid`, a Chromium or Electron app (`frontmost_chromium`),
-/// so that its caret can be read. Such an app builds its accessibility tree only when a client asks
-/// for it: Electron through `AXManualAccessibility`, Chromium through `AXEnhancedUserInterface`,
-/// the attribute that VoiceOver sets. Returns whether it asked, which it does when the attribute is
-/// off, and with `again` also when it is on but the app tells no focused element. The tree takes
-/// about 1.3 s to build, so the caret is not there for this lookup.
+/// Turns on the accessibility of the app `pid`, a Chromium, Electron or Firefox app
+/// (`frontmost_lazy_accessibility`), so that its caret can be read. Such an app builds its
+/// accessibility tree only when a client asks for it: Electron through `AXManualAccessibility`,
+/// Chromium and Firefox through `AXEnhancedUserInterface`, the attribute that VoiceOver sets.
+/// Returns whether the tree may still be on its way: the attribute was off, or the app tells no
+/// focused element yet. With `again`, an attribute that is on but leaves no focused element is set
+/// once more. Edge takes about 1.3 s to build the tree, so the caret is not there for this lookup.
 pub fn wake_accessibility(pid: u64, again: bool) -> bool {
     if pid == 0 {
         return false;
@@ -580,19 +581,17 @@ pub fn wake_accessibility(pid: u64, again: bool) -> bool {
             unsafe { value.0 == kCFBooleanTrue }
         })
     };
-    let stuck = || again && ax_attribute(app.0, c"AXFocusedUIElement").is_none();
-    if is_on(c"AXManualAccessibility") {
-        return false;
-    }
-    // Only Electron knows `AXManualAccessibility`.
+    let unfocused = || ax_attribute(app.0, c"AXFocusedUIElement").is_none();
+    // Only Electron knows `AXManualAccessibility`, and it always reads it back as off, so it is set
+    // each time.
     if set(c"AXManualAccessibility", true) == 0 {
-        return true;
+        return unfocused();
     }
     // Chromium takes `AXEnhancedUserInterface` but answers with an error all the same, so its
     // status tells nothing. It acts only on a change of the value, and a wake while it was still
     // starting up leaves the value on but the web pages without a tree, so it is turned off first.
     if is_on(c"AXEnhancedUserInterface") {
-        if !stuck() {
+        if !(again && unfocused()) {
             return false;
         }
         set(c"AXEnhancedUserInterface", false);
@@ -1112,22 +1111,25 @@ pub fn frontmost_wezterm() -> Option<(u64, PathBuf)> {
 /// The bundle id of WezTerm.
 const WEZTERM_BUNDLE_ID: &str = "com.github.wez.wezterm";
 
-/// The process ID of the frontmost application when it is built on Chromium, a browser such as Edge
-/// or Chrome or an Electron app such as VS Code, which the `<name> Framework.framework` in its
-/// bundle tells.
-pub fn frontmost_chromium() -> Option<u64> {
+/// The process ID of the frontmost application when it builds its accessibility tree only on
+/// demand: an app built on Chromium (a browser such as Edge or Chrome, or an Electron app such as
+/// VS Code), which the `<name> Framework.framework` in its bundle tells, or on Firefox's Gecko,
+/// which its `XUL` library tells.
+pub fn frontmost_lazy_accessibility() -> Option<u64> {
     let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
     let bundle = PathBuf::from(app.bundleURL()?.path()?.to_string());
-    let chromium = fs::read_dir(bundle.join("Contents/Frameworks"))
-        .ok()?
-        .flatten()
-        .any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .ends_with(" Framework.framework")
-        });
-    chromium.then(|| app.processIdentifier() as u64)
+    let gecko = || bundle.join("Contents/MacOS/XUL").exists();
+    let chromium = || {
+        fs::read_dir(bundle.join("Contents/Frameworks")).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(" Framework.framework")
+            })
+        })
+    };
+    (gecko() || chromium()).then(|| app.processIdentifier() as u64)
 }
 
 /// The executable name of the frontmost application, or an empty string when there is none.
