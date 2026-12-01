@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process;
 use std::thread;
+use std::time::Instant;
 
 use anyhow::Result;
 use objc2::rc::Retained;
@@ -45,10 +46,12 @@ const HOLD_TIMEOUT_SECS: f64 = 2.5;
 /// server may not be up yet.
 const STARTUP_ATTEMPTS: u32 = 10;
 const STARTUP_RETRY_SECS: f64 = 1.0;
-/// After a showing woke the accessibility of the app in front, the caret is asked again this often,
-/// this many times, while the app builds its tree (about 1.3 s for Edge), before the box shows.
+/// Within this long after the accessibility of the app in front was woken, a showing that finds no
+/// caret asks again every `CARET_RETRY_SECS`, `CARET_RETRIES` times, while the app builds its tree
+/// (about 1.3 s for Edge, up to some seconds for Firefox), before the box shows.
+const WAKE_GRACE_SECS: f64 = 5.0;
 const CARET_RETRY_SECS: f64 = 0.25;
-const CARET_RETRIES: u32 = 6;
+const CARET_RETRIES: u32 = 8;
 /// How long after an app came to the front its accessibility is woken. Edge ignores a wake that
 /// comes while it is still starting up.
 const WAKE_DELAY_SECS: f64 = 1.0;
@@ -81,6 +84,8 @@ thread_local! {
     /// The showing put off for `retry_caret`: its snapshot, its number, the app in front and the
     /// number of tries made.
     static CARET_RETRY: Cell<Option<(Snapshot, u64, u64, u32)>> = const { Cell::new(None) };
+    /// The app whose accessibility was last woken, and when.
+    static WOKEN: Cell<Option<(u64, Instant)>> = const { Cell::new(None) };
     /// The next probe shows the HUD even if nothing changed.
     static REMIND_PENDING: Cell<bool> = const { Cell::new(false) };
     /// Where a focus change may lead to a restore of the input state, set after each reading.
@@ -556,8 +561,16 @@ fn wake_accessibility() {
         return;
     };
     if ffi::wake_accessibility(pid, false) {
+        WOKEN.set(Some((pid, Instant::now())));
         debug::log(|| format!("caret woke the accessibility of {}", ffi::frontmost_exe()));
     }
+}
+
+/// Whether the accessibility of the app `pid` was woken within `WAKE_GRACE_SECS`.
+fn recently_woken(pid: u64) -> bool {
+    WOKEN
+        .get()
+        .is_some_and(|(woken, at)| woken == pid && at.elapsed().as_secs_f64() < WAKE_GRACE_SECS)
 }
 
 /// Debounces a burst of focus / input-source notifications into one probe.
@@ -670,12 +683,18 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         present(state, snapshot, None);
         return;
     }
-    let ax = ffi::focused_caret(ffi::frontmost_lazy_accessibility().is_some());
+    let lazy = ffi::frontmost_lazy_accessibility();
+    let ax = ffi::focused_caret(lazy.is_some());
     let origin = ax.and_then(|caret| tag_origin(state.mtm, caret));
     // An app that builds its accessibility tree only on demand is asked again while it builds it.
     let woke = ax.is_none()
-        && ffi::frontmost_lazy_accessibility()
-            .is_some_and(|pid| ffi::wake_accessibility(pid, true));
+        && lazy.is_some_and(|pid| {
+            let now = ffi::wake_accessibility(pid, true);
+            if now {
+                WOKEN.set(Some((pid, Instant::now())));
+            }
+            now || recently_woken(pid)
+        });
     // Mingkuai's own report, for the apps that tell Accessibility nothing, and then WezTerm.
     let mingkuai = origin.is_none() && snapshot.ime == Ime::Mingkuai;
     let wezterm = (origin.is_none() && state.config.hud.wezterm_caret)
