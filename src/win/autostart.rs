@@ -1,13 +1,13 @@
 //! "Run at login".
 //!
 //! Windows holds back `Run` entries (and the Startup folder) until the desktop has settled, which on
-//! a busy login can take minutes. A scheduled logon task starts right at logon, but creating one
-//! needs an elevated terminal. So enabling tries the task first and always also sets the `Run`
-//! value as the fallback. A second instance exits immediately thanks to the single-instance lock.
+//! a busy login can take minutes. A scheduled logon task starts right at logon, but replacing a task
+//! that an elevated terminal created needs one too. So enabling tries the task first and always also
+//! sets the `Run` value as the fallback. A second instance exits immediately thanks to the single-instance lock.
 
-use std::env;
 use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::process::{self, Command, Output};
+use std::{env, fs};
 
 use crate::daemon_path::daemon_exe;
 
@@ -23,44 +23,122 @@ const VALUE: &str = "imetap";
 const TASK: &str = "imetap";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn schtasks(args: &[&str]) -> bool {
+fn schtasks(args: &[&str]) -> Option<Output> {
     Command::new("schtasks")
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .is_ok_and(|o| o.status.success())
+        .ok()
+        .filter(|o| o.status.success())
 }
 
-/// Whether the logon task exists.
-pub fn task_exists() -> bool {
-    schtasks(&["/Query", "/TN", TASK])
-}
-
-/// The command line the login entry runs, with `--debug` when it should write the debug log.
+/// The command line the Run entry runs, with `--debug` when it should write the debug log.
 fn run_command(debug: bool) -> Result<String> {
     let flag = if debug { " --debug" } else { "" };
     Ok(format!("\"{}\"{flag}", daemon_exe()?.display()))
 }
 
-/// Creates the logon task for the current user. Fails without elevation.
-fn create_task(debug: bool) -> bool {
-    let (Ok(command), Ok(user), Ok(domain)) = (
-        run_command(debug),
-        env::var("USERNAME"),
-        env::var("USERDOMAIN"),
-    ) else {
-        return false;
-    };
-    let user = format!("{domain}\\{user}");
-    schtasks(&[
-        "/Create", "/TN", TASK, "/TR", &command, "/SC", "ONLOGON", "/RU", &user, "/IT", "/RL",
-        "LIMITED", "/F",
-    ])
+/// Escapes the characters that XML text cannot hold as they are.
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
-/// Whether imetap is set to start at login, by the logon task or the Run entry.
+/// The definition of the logon task. `schtasks /Create /SC ONLOGON` keeps the defaults of Task
+/// Scheduler, which do not start the task on battery, stop it when the machine goes on battery and
+/// stop it after 72 hours. This one has none of those limits.
+fn task_xml(user: &str, exe: &str, debug: bool) -> String {
+    let user = xml_escape(user);
+    let exe = xml_escape(exe);
+    let args = if debug { "--debug" } else { "" };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+      <Arguments>{args}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
+/// Creates or replaces the logon task for the current user. Fails without elevation when an
+/// elevated terminal created the existing task.
+fn create_task(debug: bool) -> bool {
+    let (Ok(exe), Ok(user), Ok(domain)) =
+        (daemon_exe(), env::var("USERNAME"), env::var("USERDOMAIN"))
+    else {
+        return false;
+    };
+    let xml = task_xml(
+        &format!("{domain}\\{user}"),
+        &exe.display().to_string(),
+        debug,
+    );
+    // schtasks reads the file as UTF-16 when it starts with a byte order mark.
+    let bytes: Vec<u8> = Some(0xFEFF)
+        .into_iter()
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let path = env::temp_dir().join(format!("imetap-task-{}.xml", process::id()));
+    if fs::write(&path, bytes).is_err() {
+        return false;
+    }
+    let created = schtasks(&[
+        "/Create",
+        "/TN",
+        TASK,
+        "/XML",
+        &path.to_string_lossy(),
+        "/F",
+    ])
+    .is_some();
+    let _ = fs::remove_file(&path);
+    created
+}
+
+/// The executable that the logon task starts, or `None` when there is no task.
+fn task_command() -> Option<String> {
+    let out = schtasks(&["/Query", "/TN", TASK, "/XML"])?;
+    let xml = String::from_utf8_lossy(&out.stdout);
+    let start = xml.find("<Command>")? + "<Command>".len();
+    let end = start + xml[start..].find("</Command>")?;
+    Some(xml[start..end].trim().trim_matches('"').to_string())
+}
+
+/// Whether imetap is set to start at login, by a logon task that starts the current `imetapd` or by
+/// the Run entry. A task left by an older version that starts another executable does not count.
 pub fn is_enabled() -> bool {
-    task_exists() || run_entry_exists()
+    let task_ok = task_command().is_some_and(|command| {
+        daemon_exe()
+            .is_ok_and(|exe| command.eq_ignore_ascii_case(&xml_escape(&exe.display().to_string())))
+    });
+    task_ok || run_entry_exists()
 }
 
 fn run_entry_exists() -> bool {
@@ -80,8 +158,7 @@ fn run_entry_exists() -> bool {
 }
 
 /// Enables or disables starting at login, with `debug` writing the debug log. When enabling,
-/// returns whether the fast logon task could be created, which needs an elevated terminal. The
-/// Run entry is set either way.
+/// returns whether the fast logon task could be created. The Run entry is set either way.
 pub fn set(enabled: bool, debug: bool) -> Result<bool> {
     if enabled {
         let task = create_task(debug);
