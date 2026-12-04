@@ -505,9 +505,15 @@ mod platform {
 
     pub fn set_autostart(enabled: bool, debug: bool) -> Result<()> {
         if enabled && !autostart::set(true, debug)? {
-            eprintln!(
-                "note: Windows delays this kind of login entry, sometimes by minutes. Run `imetap autostart enable` once from an elevated terminal to start at logon without the delay."
-            );
+            if autostart::task_exists() {
+                eprintln!(
+                    "warning: cannot replace the existing logon task \"imetap\" (an elevated terminal created it), so it may start an old executable. Windows also delays the fallback login entry, sometimes by minutes. From an elevated terminal, run `schtasks /Delete /TN imetap /F` and then `imetap autostart enable`."
+                );
+            } else {
+                eprintln!(
+                    "note: cannot create the logon task. Windows delays the fallback login entry, sometimes by minutes. Run `imetap autostart enable` once from an elevated terminal to start at logon without the delay."
+                );
+            }
         } else if !enabled {
             autostart::set(false, false)?;
         }

@@ -131,6 +131,11 @@ fn task_command() -> Option<String> {
     Some(xml[start..end].trim().trim_matches('"').to_string())
 }
 
+/// Whether a logon task named "imetap" exists, whatever it starts.
+pub fn task_exists() -> bool {
+    task_command().is_some()
+}
+
 /// Whether imetap is set to start at login, by a logon task that starts the current `imetapd` or by
 /// the Run entry. A task left by an older version that starts another executable does not count.
 pub fn is_enabled() -> bool {
