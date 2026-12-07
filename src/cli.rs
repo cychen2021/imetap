@@ -2,7 +2,8 @@
 
 use std::env;
 use std::fs;
-use std::process::Command as Process;
+use std::io::{self, ErrorKind};
+use std::process::{self, Command as Process};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -16,6 +17,26 @@ use crate::debug;
 use crate::protocol::mingkuai;
 use crate::state::Ime;
 use crate::telemetry;
+
+/// Like `std::println!`, but when the reader of the output has gone away (`imetap status | head`),
+/// the command ends quietly instead of panicking.
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        if let Err(e) = writeln!(std::io::stdout(), $($arg)*) {
+            stdout_failed(e);
+        }
+    }};
+}
+
+/// Ends the command after a failed write to stdout: quietly when the reader went away, and with
+/// the error otherwise, as `std::println!` would.
+fn stdout_failed(e: io::Error) -> ! {
+    if e.kind() == ErrorKind::BrokenPipe {
+        process::exit(0);
+    }
+    panic!("failed printing to stdout: {e}");
+}
 
 /// Switch input methods, toggle Chinese/English and show a HUD for each change.
 #[derive(Parser)]
