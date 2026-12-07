@@ -15,6 +15,7 @@ use std::io;
 use std::mem;
 use std::path::PathBuf;
 use std::ptr::{self, NonNull};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use anyhow::{Result, bail};
@@ -809,6 +810,56 @@ unsafe impl Send for EventTap {}
 // SAFETY: as for `Send`, `enable` and `disable` are callable from any thread.
 unsafe impl Sync for EventTap {}
 
+/// `mach_timebase_info_data_t`: Mach ticks times `numer / denom` are nanoseconds.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MachTimebase {
+    numer: u32,
+    denom: u32,
+}
+
+unsafe extern "C" {
+    fn mach_absolute_time() -> u64;
+    fn mach_timebase_info(info: *mut MachTimebase) -> i32;
+}
+
+/// The timebase of the Mach clock, read once.
+fn timebase() -> MachTimebase {
+    static TIMEBASE: OnceLock<MachTimebase> = OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        let mut info = MachTimebase { numer: 1, denom: 1 };
+        // SAFETY: `info` is a valid, writable `mach_timebase_info_data_t`.
+        let status = unsafe { mach_timebase_info(&mut info) };
+        if status != 0 || info.denom == 0 {
+            MachTimebase { numer: 1, denom: 1 }
+        } else {
+            info
+        }
+    })
+}
+
+/// The timestamp of an event, in milliseconds since boot. The documentation says nanoseconds,
+/// but on Apple Silicon the events of some keyboards carry Mach ticks instead (about 41.67 ns
+/// each), so the unit is told from how close the timestamp is to the current time in each.
+fn event_time_ms(timestamp: u64) -> u64 {
+    // SAFETY: a plain query of the Mach clock without arguments.
+    let now_ticks = unsafe { mach_absolute_time() };
+    event_time_ms_with(timestamp, now_ticks, timebase())
+}
+
+fn event_time_ms_with(timestamp: u64, now_ticks: u64, timebase: MachTimebase) -> u64 {
+    let to_ns = |ticks: u64| {
+        (u128::from(ticks) * u128::from(timebase.numer) / u128::from(timebase.denom)) as u64
+    };
+    let now_ns = to_ns(now_ticks);
+    let ns = if now_ticks.abs_diff(timestamp) < now_ns.abs_diff(timestamp) {
+        to_ns(timestamp)
+    } else {
+        timestamp
+    };
+    ns / 1_000_000
+}
+
 extern "C" fn tap_fired(
     _: CGEventTapProxy,
     kind: u32,
@@ -826,7 +877,7 @@ extern "C" fn tap_fired(
             (
                 CGEventGetFlags(event),
                 CGEventGetIntegerValueField(event, FIELD_KEYCODE),
-                CGEventGetTimestamp(event) / 1_000_000,
+                event_time_ms(CGEventGetTimestamp(event)),
             )
         }
     };
@@ -1388,5 +1439,36 @@ pub fn draw_text(text: &NSString, center: NSPoint, font: &NSFont, color: &NSColo
         let size = text.sizeWithAttributes(Some(&attributes));
         let origin = NSPoint::new(center.x - size.width / 2.0, center.y - size.height / 2.0);
         text.drawAtPoint_withAttributes(origin, Some(&attributes));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The timebase of Apple Silicon: 24 MHz.
+    const APPLE_SILICON: MachTimebase = MachTimebase {
+        numer: 125,
+        denom: 3,
+    };
+
+    #[test]
+    fn event_times_in_nanoseconds_or_ticks_give_the_same_milliseconds() {
+        let now_ticks = 217_004_475_312;
+        let now_ns = now_ticks * 125 / 3;
+        // An event 1.5 s ago, stamped in nanoseconds and in ticks.
+        let ns = now_ns - 1_500_000_000;
+        let ticks = now_ticks - 36_000_000;
+        let from_ns = event_time_ms_with(ns, now_ticks, APPLE_SILICON);
+        let from_ticks = event_time_ms_with(ticks, now_ticks, APPLE_SILICON);
+        assert_eq!(from_ns, ns / 1_000_000);
+        assert_eq!(from_ticks, from_ns);
+        assert_eq!(now_ns / 1_000_000 - from_ticks, 1500);
+    }
+
+    #[test]
+    fn with_a_timebase_of_one_ticks_are_nanoseconds() {
+        let one = MachTimebase { numer: 1, denom: 1 };
+        assert_eq!(event_time_ms_with(5_000_000_000, 6_000_000_000, one), 5000);
     }
 }

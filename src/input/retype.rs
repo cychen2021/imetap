@@ -212,6 +212,19 @@ impl Retype {
         self.taken.take().unwrap_or_default()
     }
 
+    /// A line for the debug log about the run at `now`: its length, the time since its last key,
+    /// the set pause and whether it is poisoned. Never the letters.
+    pub fn describe(&self, now: u64) -> String {
+        format!(
+            "len={} since_last_ms={} pause_ms={} poisoned={} taken={:?}",
+            self.run.len,
+            now.saturating_sub(self.last_at),
+            self.pause_ms,
+            self.poisoned,
+            self.taken.as_ref().map(Letters::len),
+        )
+    }
+
     /// Takes the run and starts a new one. Empty when it is poisoned or stale.
     fn take(&mut self, now: u64) -> Letters {
         self.check_pause(now);

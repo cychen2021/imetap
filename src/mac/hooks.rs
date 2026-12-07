@@ -14,6 +14,7 @@ use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, type
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
 use super::watchdog;
+use crate::debug;
 use crate::hud::reminder::now_ms;
 use crate::input::hold::{KeyHold, Reason};
 use crate::input::onset::{HudOnset, Press};
@@ -218,8 +219,15 @@ fn on_event(event: &TapEvent) -> bool {
                     }
                 });
                 retype(|r| {
+                    let before = debug::enabled().then(|| r.describe(now));
                     r.tap(tap, now);
                     r.key(Typed::Ctrl { down }, now);
+                    if let Some(before) = before.filter(|_| tap != Tap::None) {
+                        let after = r.describe(now);
+                        ffi::run_on_main(move || {
+                            debug::log(|| format!("ctrl {tap:?} at={now} run {before} -> {after}"))
+                        });
+                    }
                 });
                 if down {
                     telemetry(|t| t.key(telemetry::Key::Ctrl, now_ms()));
