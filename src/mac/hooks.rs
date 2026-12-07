@@ -378,9 +378,12 @@ fn retype(update: impl FnOnce(&mut Retype)) {
 }
 
 /// The frontmost app changed, which ends the run of letters and is a break for telemetry. macOS
-/// tells of no focus change inside an app, so telemetry never sees one.
+/// tells of no focus change inside an app, so telemetry never sees one. It also ends the hold for
+/// the app before, so that keys typed from now on are not posted there. The main thread calls it
+/// first, before it asks Accessibility about the new app, which can take long.
 pub fn focus_changed() {
     on_tap_thread(|| {
+        end_hold();
         retype(Retype::clear);
         telemetry(|t| {
             t.focus(true, now_ms());
