@@ -2,15 +2,24 @@
 //! they touch.
 //!
 //! The main tap sees keys and clicks: it feeds the Ctrl tap detector and swallows hotkeys. A
-//! listen-only tap sees mouse movement, for the reminder and telemetry. Creating a tap needs the Accessibility
-//! permission. Until it is granted the creation is retried every few seconds. The callbacks never
-//! borrow `app::STATE`, so they can never collide with a borrow of it.
+//! listen-only tap sees mouse movement, for the reminder and telemetry. Creating a tap needs the
+//! Accessibility permission. Until it is granted the creation is retried every few seconds.
+//!
+//! The taps, their timers and all their state live on a thread of their own with its own run loop
+//! (the tap thread). The system holds every key and click until the main tap's callback returns,
+//! so the callback must never wait for the main thread, which asks Accessibility, the input
+//! sources and Mingkuai and can block for seconds when an app in front hangs. The main thread
+//! changes the state only through the public functions here, which hand the change to the tap
+//! thread, and the tap thread hands its work back with `ffi::run_on_main`.
 
 use std::cell::{Cell, RefCell};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, typed_key};
-use super::ffi::{self, EventTap, TapEvent, Timer};
+use super::app::{Action, act_later, log_telemetry, note_activity, typed_key};
+use super::ffi::{self, EventTap, RunLoop, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
+use crate::debug;
 use crate::hud::reminder::now_ms;
 use crate::input::hold::{KeyHold, Reason};
 use crate::input::onset::{HudOnset, Press};
@@ -36,6 +45,33 @@ const LETTER_KEYCODES: [i64; 26] = [
     0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
 ];
 
+/// The longest keys are held back for a restore of the input state.
+const HOLD_TIMEOUT_SECS: f64 = 2.5;
+
+/// The run loop of the tap thread, once `start` has made it.
+static TAP_LOOP: OnceLock<RunLoop> = OnceLock::new();
+/// A passive showing waits for the next typing key (`hud.quiet`). The main thread sets it after
+/// each reading (`set_hud_pending`).
+static HUD_PENDING: AtomicBool = AtomicBool::new(false);
+/// Activity was handed to the main thread and not yet fed to the reminder there, so more activity
+/// need not be handed over.
+static ACTIVITY_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// The settings of the taps, from `config.toml` and the telemetry switch.
+pub struct TapSettings {
+    pub hotkeys: Vec<Hotkey>,
+    pub detector: TapDetector,
+    pub retype: bool,
+    pub retype_pause_ms: u64,
+    pub telemetry: bool,
+    /// The reminder's idle threshold, which telemetry uses too.
+    pub idle_secs: u64,
+    /// The pause of the typing onsets of the HUD, `None` when they are off.
+    pub hud_onset: Option<u64>,
+    /// The reminder is on, so the listen-only tap is needed.
+    pub reminder: bool,
+}
+
 /// A key event held back while the input state is restored, to be posted afterwards.
 #[derive(Debug, Clone, Copy)]
 pub struct HeldEvent {
@@ -44,16 +80,25 @@ pub struct HeldEvent {
     pub down: bool,
 }
 
+// The state of the tap thread. Only the tap thread touches it.
 thread_local! {
-    pub static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
+    static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
     /// Key presses and releases typed while the input state is restored (`[ime_state]`). Modifier
     /// changes go through, since each held event carries its flags.
-    pub static HOLD: RefCell<KeyHold<HeldEvent>> = RefCell::new(KeyHold::default());
+    static HOLD: RefCell<KeyHold<HeldEvent>> = RefCell::new(KeyHold::default());
     /// A restore may follow a focus change that came while a modifier was down, so the hold starts
     /// once every modifier is up.
-    pub static HOLD_ARMED: Cell<bool> = const { Cell::new(false) };
+    static HOLD_ARMED: Cell<bool> = const { Cell::new(false) };
+    /// Ends a hold of the keys that was never released.
+    static HOLD_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
+    /// The app whose restore holds the keys, which they were typed for.
+    static HOLD_PID: Cell<u32> = const { Cell::new(0) };
+    /// When the keys began to be held, on the clock of `now_ms`, for the debug log.
+    static HOLD_SINCE: Cell<u64> = const { Cell::new(0) };
     /// The hotkeys of `config.toml`.
-    pub static HOTKEYS: RefCell<Vec<Hotkey>> = const { RefCell::new(Vec::new()) };
+    static HOTKEYS: RefCell<Vec<Hotkey>> = const { RefCell::new(Vec::new()) };
+    /// The reminder is on, so the listen-only tap is needed.
+    static REMINDER_ON: Cell<bool> = const { Cell::new(false) };
     static MAIN_TAP: Cell<Option<EventTap>> = const { Cell::new(None) };
     /// The timer that ends the wait for a third Ctrl tap.
     static TRIPLE_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
@@ -61,7 +106,7 @@ thread_local! {
     static ACTIVITY_TAP: Cell<Option<EventTap>> = const { Cell::new(None) };
     /// The letters typed since the last break, which a double tap retypes. Never logged.
     static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
-    pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
     /// A key (code and flags) that resolved a waiting double tap and was held back, to be posted
     /// after the retype.
     static TRAILING: Cell<Option<(u16, u64)>> = const { Cell::new(None) };
@@ -73,15 +118,40 @@ thread_local! {
     /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`). On the clock of
     /// `now_ms`, like telemetry.
     static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
-    /// A passive showing waits for the next typing key (`hud.quiet`). The main thread sets it
-    /// after each reading.
-    pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
     /// When the last double tap, or the first tap of one, was recognised, on the clock of `now_ms`.
     static LAST_TAP_AT: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Starts the tap thread with `settings`, and creates the taps there. Called once, on the main
+/// thread.
+pub fn start(settings: TapSettings) {
+    let run_loop = ffi::spawn_run_loop("event tap", move || {
+        HOTKEYS.with(|h| *h.borrow_mut() = settings.hotkeys);
+        TAP.with(|t| *t.borrow_mut() = settings.detector);
+        RETYPE_ENABLED.with(|r| r.set(settings.retype));
+        RETYPE.with(|r| r.borrow_mut().set_pause_ms(settings.retype_pause_ms));
+        REMINDER_ON.with(|r| r.set(settings.reminder));
+        apply_telemetry(settings.telemetry, settings.idle_secs);
+        HUD_ONSET.with(|o| {
+            *o.borrow_mut() = settings.hud_onset.map(|secs| HudOnset::new(secs, now_ms()));
+        });
+        start_event_tap();
+    });
+    if TAP_LOOP.set(run_loop).is_err() {
+        eprintln!("imetap: the event tap was started twice");
+    }
+}
+
+/// Runs `job` on the tap thread, after the jobs handed over before it.
+fn on_tap_thread(job: impl FnOnce() + Send + 'static) {
+    match TAP_LOOP.get() {
+        Some(run_loop) => run_loop.perform(job),
+        None => eprintln!("imetap: the event tap is not started"),
+    }
+}
+
 /// Creates the main tap, and the listen-only one when the reminder or telemetry is on.
-pub fn start_event_tap() {
+fn start_event_tap() {
     let events = [
         ffi::LEFT_MOUSE_DOWN,
         ffi::RIGHT_MOUSE_DOWN,
@@ -99,7 +169,7 @@ pub fn start_event_tap() {
     };
     MAIN_TAP.with(|t| t.set(Some(tap)));
     tap.attach();
-    if REMINDER.with(|r| r.borrow().is_some()) || telemetry_enabled() {
+    if REMINDER_ON.with(Cell::get) || telemetry_enabled() {
         start_activity_tap();
     }
 }
@@ -132,7 +202,7 @@ fn on_activity(event: &TapEvent) -> bool {
             tap.enable();
         }
     } else {
-        note_activity();
+        activity();
         telemetry(|t| {
             t.mouse(now_ms());
             None
@@ -150,7 +220,7 @@ fn on_event(event: &TapEvent) -> bool {
         }
         return true;
     }
-    note_activity();
+    activity();
     let (flags, code, now) = (event.flags, event.keycode, event.time_ms);
     match event.kind {
         ffi::FLAGS_CHANGED => {
@@ -245,6 +315,17 @@ fn on_event(event: &TapEvent) -> bool {
     true
 }
 
+/// Feeds key or mouse activity to the reminder on the main thread. The flood of mouse moves is
+/// handed over once until the main thread has taken it.
+fn activity() {
+    if !ACTIVITY_PENDING.swap(true, Ordering::Relaxed) {
+        ffi::run_on_main(|| {
+            ACTIVITY_PENDING.store(false, Ordering::Relaxed);
+            note_activity();
+        });
+    }
+}
+
 /// Offers a key event to the hold. Returns true when it is held, so the tap swallows it. The keys
 /// the system acts on itself always go through, since a key posted to the app later never reaches
 /// the system. All keys go through while secure input is on (a password field), since the system
@@ -290,11 +371,6 @@ fn typed(code: i64, flags: u64) -> Typed {
 }
 
 /// Feeds the run of letters to retype, when that is on.
-/// Sets the pause that ends a run of letters to retype.
-pub fn set_retype_pause(ms: u64) {
-    RETYPE.with(|r| r.borrow_mut().set_pause_ms(ms));
-}
-
 fn retype(update: impl FnOnce(&mut Retype)) {
     if RETYPE_ENABLED.with(Cell::get) {
         RETYPE.with(|r| update(&mut r.borrow_mut()));
@@ -304,11 +380,84 @@ fn retype(update: impl FnOnce(&mut Retype)) {
 /// The frontmost app changed, which ends the run of letters and is a break for telemetry. macOS
 /// tells of no focus change inside an app, so telemetry never sees one.
 pub fn focus_changed() {
-    retype(Retype::clear);
-    telemetry(|t| {
-        t.focus(true, now_ms());
-        None
+    on_tap_thread(|| {
+        retype(Retype::clear);
+        telemetry(|t| {
+            t.focus(true, now_ms());
+            None
+        });
     });
+}
+
+/// Sets whether a passive showing of the HUD waits for the next typing key (`hud.quiet`).
+pub fn set_hud_pending(pending: bool) {
+    HUD_PENDING.store(pending, Ordering::Relaxed);
+}
+
+/// Holds the keys typed from now on for a restore of the input state in the app `pid`, or holds
+/// none with `None`. Keys held for the app before go there first. While a modifier is down the
+/// keys of a shortcut in progress go through, and the hold starts once every modifier is up
+/// (Command+` switches windows while Command is still held). The hold ends with `release_hold`,
+/// or after `HOLD_TIMEOUT_SECS`.
+pub fn hold_for(pid: Option<u32>) {
+    on_tap_thread(move || {
+        end_hold();
+        let Some(pid) = pid else { return };
+        if ffi::modifiers_down() {
+            HOLD_ARMED.set(true);
+            debug::log(|| format!("hold pid={pid} once the modifiers are up"));
+        } else {
+            HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
+            debug::log(|| format!("hold pid={pid}"));
+        }
+        HOLD_PID.set(pid);
+        HOLD_SINCE.set(now_ms());
+        if let Some(old) = HOLD_TIMER.take() {
+            old.cancel();
+        }
+        HOLD_TIMER.set(Some(ffi::schedule(HOLD_TIMEOUT_SECS, end_hold)));
+    });
+}
+
+/// Ends the hold of the keys and posts them, in order, to the app they were typed for. The probe
+/// calls it once the state is restored.
+pub fn release_hold() {
+    on_tap_thread(end_hold);
+}
+
+/// Ends the hold on the tap thread: for `release_hold`, the timer when the restore takes too long,
+/// and a focus change before it holds the keys for the next app.
+fn end_hold() {
+    HOLD_ARMED.set(false);
+    let pid = HOLD_PID.replace(0);
+    let keys = HOLD.with(|h| {
+        let mut h = h.borrow_mut();
+        if !h.is_active() {
+            return Vec::new();
+        }
+        h.release(Reason::Restore);
+        let keys = h.take();
+        h.stop();
+        keys
+    });
+    if let Some(timer) = HOLD_TIMER.take() {
+        timer.cancel();
+    }
+    if pid != 0 {
+        let held_ms = now_ms().saturating_sub(HOLD_SINCE.get());
+        debug::log(|| {
+            format!(
+                "hold released pid={pid} keys={} after {held_ms} ms",
+                keys.len()
+            )
+        });
+    }
+    for key in keys {
+        let to = (pid != 0).then_some(pid);
+        if let Err(e) = ffi::post_key_event(key.code, key.flags, key.down, to) {
+            eprintln!("imetap: {e:#}");
+        }
+    }
 }
 
 /// Sorts a key press for the typing onsets of the HUD. A key that types a character is typing,
@@ -333,7 +482,7 @@ fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
 /// a showing waits for one (`hud.quiet`), reads the state once the tap callback returns, once for
 /// both.
 fn hud_key(code: i64, flags: u64) {
-    let pending = HUD_PENDING.with(Cell::get);
+    let pending = HUD_PENDING.load(Ordering::Relaxed);
     if !pending && HUD_ONSET.with(|o| o.borrow().is_none()) {
         return;
     }
@@ -341,14 +490,9 @@ fn hud_key(code: i64, flags: u64) {
     let onset = hud_onset(|o| o.key(press, now_ms()));
     if onset || (press == Press::Typing && pending) {
         // Further keys need not ask until the main thread has read the state.
-        HUD_PENDING.with(|p| p.set(false));
+        HUD_PENDING.store(false, Ordering::Relaxed);
         ffi::run_on_main(move || typed_key(onset));
     }
-}
-
-/// Turns the typing onsets of the HUD on with a pause of `pause_secs`, or off with `None`.
-pub fn set_hud_onset(pause_secs: Option<u64>) {
-    HUD_ONSET.with(|o| *o.borrow_mut() = pause_secs.map(|secs| HudOnset::new(secs, now_ms())));
 }
 
 /// Sorts a key press for telemetry. A letter with Command, Control or Option held is a shortcut,
@@ -376,6 +520,11 @@ fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
 
 /// Turns telemetry on or off. `idle_secs` is the reminder's idle threshold.
 pub fn set_telemetry(on: bool, idle_secs: u64) {
+    on_tap_thread(move || apply_telemetry(on, idle_secs));
+}
+
+/// `set_telemetry` on the tap thread.
+fn apply_telemetry(on: bool, idle_secs: u64) {
     TELEMETRY.with(|t| *t.borrow_mut() = on.then(|| Telemetry::new(idle_secs, now_ms())));
     // Telemetry needs the mouse, to tell an idle computer from a pause in typing.
     if on && MAIN_TAP.with(Cell::get).is_some() {

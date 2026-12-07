@@ -15,9 +15,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSStatusItem};
 use objc2_foundation::{MainThreadMarker, NSPoint};
 
 use super::ffi::{self, Timer};
-use super::hooks::{
-    self, HOLD, HOLD_ARMED, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap,
-};
+use super::hooks::{self, TapSettings};
 use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
 use super::{
     Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
@@ -28,7 +26,6 @@ use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::hud::{MINI_SCALE, ScreenRect, wezterm};
 use crate::ime_state::{FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target};
-use crate::input::hold::Reason;
 use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
@@ -40,8 +37,6 @@ const DEBOUNCE_SECS: f64 = 0.25;
 /// The same, when focus came to an app or window where the input state may be restored, while the
 /// keys typed there are held.
 const FAST_DEBOUNCE_SECS: f64 = 0.05;
-/// The longest keys are held back for a restore of the input state.
-const HOLD_TIMEOUT_SECS: f64 = 2.5;
 /// How often, and how far apart, the startup state is tried, since at login an input method's
 /// server may not be up yet.
 const STARTUP_ATTEMPTS: u32 = 10;
@@ -78,7 +73,7 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// `None` when the reminder is off. The event taps touch it, so it is kept out of `STATE`.
-    pub static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
+    static REMINDER: RefCell<Option<Reminder>> = const { RefCell::new(None) };
     /// The number of the last showing, which a caret lookup on its way checks.
     static CARET_ASK: Cell<u64> = const { Cell::new(0) };
     /// The showing put off for `retry_caret`: its snapshot, its number, the app in front and the
@@ -93,12 +88,6 @@ thread_local! {
     /// Windows keep their own state (`per_window` or a `persist_per_window` rule), so the focused
     /// window is watched and named.
     static PER_WINDOW: Cell<bool> = const { Cell::new(false) };
-    /// Ends a hold of the keys that was never released.
-    static HOLD_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
-    /// The app whose restore holds the keys, which they were typed for.
-    static HOLD_PID: Cell<u32> = const { Cell::new(0) };
-    /// When the keys began to be held, on the clock of `now_ms`, for the debug log.
-    static HOLD_SINCE: Cell<u64> = const { Cell::new(0) };
     /// How many times `ime_state.startup` has been tried.
     static STARTUP_ATTEMPT: Cell<u32> = const { Cell::new(0) };
     /// The app in front when imetapd started, which `ime_state.startup` acts on.
@@ -121,14 +110,17 @@ pub fn run(config: Config) -> Result<()> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
-    HOTKEYS.with(|h| *h.borrow_mut() = hotkeys::from_config(&config));
-    let tap = TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms);
-    TAP.with(|t| *t.borrow_mut() = tap);
-    RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
-    hooks::set_retype_pause(config.tap.retype_pause_ms);
-    hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
     let hud = &config.hud;
-    hooks::set_hud_onset((hud.enabled && hud.on_typing_onset).then_some(hud.typing_pause_secs));
+    let tap_settings = TapSettings {
+        hotkeys: hotkeys::from_config(&config),
+        detector: TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms),
+        retype: config.tap.retype,
+        retype_pause_ms: config.tap.retype_pause_ms,
+        telemetry: telemetry::file::enabled(),
+        idle_secs: config.reminder.idle_secs,
+        hud_onset: (hud.enabled && hud.on_typing_onset).then_some(hud.typing_pause_secs),
+        reminder: config.reminder.enabled,
+    };
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());
@@ -166,7 +158,7 @@ pub fn run(config: Config) -> Result<()> {
         })
     });
 
-    start_event_tap();
+    hooks::start(tap_settings);
     observe_changes();
     if mingkuai_wire::enabled() {
         spawn_mingkuai_watcher();
@@ -194,9 +186,9 @@ pub enum Action {
     Show,
 }
 
-/// Performs an action on the main queue, after the current callback returns. The event tap calls
-/// this: every key waits while the tap callback runs, and an action can block for up to the
-/// Mingkuai call timeout when its server is busy.
+/// Performs an action on the main queue. The event tap calls this from its own thread: every key
+/// waits while the tap callback runs, and an action can block for up to the Mingkuai call timeout
+/// when its server is busy.
 pub fn act_later(action: Action) {
     ffi::run_on_main(move || act(action));
 }
@@ -253,7 +245,7 @@ fn read_state(state: &mut State, snapshot: Snapshot, reading: Reading) -> bool {
     // macOS tells of no window changes inside an app, so a pending showing belongs to the app.
     state.rule.focus(ffi::frontmost_pid());
     let decision = state.rule.read(snapshot, reading);
-    HUD_PENDING.with(|p| p.set(state.rule.pending()));
+    hooks::set_hud_pending(state.rule.pending());
     let english = is_english(snapshot);
     if state.config.tray.lang_indicator && was_english != Some(english) {
         tray::show_lang(&state.status_item, state.mtm, english);
@@ -284,7 +276,7 @@ fn probe(reading: Reading) {
             show_hud(state, snapshot);
         }
     });
-    release_hold();
+    hooks::release_hold();
 }
 
 /// Where a reading is taken: the frontmost app and, when windows keep their own state, its
@@ -389,9 +381,8 @@ fn apply_startup() {
 }
 
 /// Holds the keys typed from now on when the app or window in front may get its state restored,
-/// until the next probe has restored it. While a modifier is down the keys of a shortcut in
-/// progress go through, and the hold starts once every modifier is up (Command+` switches windows
-/// while Command is still held). Returns whether a restore may follow, so the probe comes sooner.
+/// until the next probe has restored it (`hooks::hold_for`). Returns whether a restore may follow,
+/// so the probe comes sooner.
 fn hold_for_restore() -> bool {
     let pid = ffi::frontmost_pid() as u32;
     let window = if PER_WINDOW.get() {
@@ -404,60 +395,8 @@ fn hold_for_restore() -> bool {
             .as_ref()
             .is_some_and(|hint| hint.covers(pid, window))
     });
-    // Keys held for the app or window before were typed there, so they go there first.
-    release_hold();
-    if covered {
-        if ffi::modifiers_down() {
-            HOLD_ARMED.set(true);
-            debug::log(|| format!("hold pid={pid} once the modifiers are up"));
-        } else {
-            HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
-            debug::log(|| format!("hold pid={pid}"));
-        }
-        HOLD_PID.set(pid);
-        HOLD_SINCE.set(now_ms());
-        if let Some(old) = HOLD_TIMER.take() {
-            old.cancel();
-        }
-        HOLD_TIMER.set(Some(ffi::schedule(HOLD_TIMEOUT_SECS, release_hold)));
-    }
+    hooks::hold_for(covered.then_some(pid));
     covered
-}
-
-/// Ends the hold of the keys and posts them, in order, to the app they were typed for. The probe
-/// calls it once the state is restored, the timer when that takes too long, and a focus change
-/// before it holds the keys for the next app.
-fn release_hold() {
-    HOLD_ARMED.set(false);
-    let pid = HOLD_PID.replace(0);
-    let keys = HOLD.with(|h| {
-        let mut h = h.borrow_mut();
-        if !h.is_active() {
-            return Vec::new();
-        }
-        h.release(Reason::Restore);
-        let keys = h.take();
-        h.stop();
-        keys
-    });
-    if let Some(timer) = HOLD_TIMER.take() {
-        timer.cancel();
-    }
-    if pid != 0 {
-        let held_ms = now_ms().saturating_sub(HOLD_SINCE.get());
-        debug::log(|| {
-            format!(
-                "hold released pid={pid} keys={} after {held_ms} ms",
-                keys.len()
-            )
-        });
-    }
-    for key in keys {
-        let to = (pid != 0).then_some(pid);
-        if let Err(e) = ffi::post_key_event(key.code, key.flags, key.down, to) {
-            eprintln!("imetap: {e:#}");
-        }
-    }
 }
 
 /// Watches the mode of Mingkuai, which changes inside Mingkuai (for example with Shift) without any
@@ -498,7 +437,8 @@ fn remind() {
     schedule_probe();
 }
 
-/// Feeds key or mouse activity to the reminder.
+/// Feeds key or mouse activity to the reminder. The taps call it on the main thread
+/// (`hooks::activity`).
 pub fn note_activity() {
     let resumed = REMINDER.with(|r| {
         r.borrow_mut()

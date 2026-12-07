@@ -7,7 +7,7 @@
 
 #![allow(non_snake_case, non_upper_case_globals, non_camel_case_types)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::fs;
@@ -15,10 +15,12 @@ use std::io;
 use std::mem;
 use std::path::PathBuf;
 use std::ptr::{self, NonNull};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Instant;
 
 use anyhow::{Result, bail};
-use block2::RcBlock;
+use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
@@ -159,6 +161,10 @@ unsafe extern "C" {
         order: CFIndex,
     ) -> CFRunLoopSourceRef;
     fn CFRunLoopGetMain() -> CFRunLoopRef;
+    fn CFRunLoopGetCurrent() -> CFRunLoopRef;
+    fn CFRunLoopRun();
+    fn CFRunLoopWakeUp(rl: CFRunLoopRef);
+    fn CFRunLoopPerformBlock(rl: CFRunLoopRef, mode: CFTypeRef, block: &Block<dyn Fn()>);
     /// The main queue of libdispatch. It runs on the main thread, in the main run loop.
     static _dispatch_main_q: c_void;
     fn dispatch_async_f(
@@ -849,12 +855,13 @@ pub fn create_event_tap(
 }
 
 impl EventTap {
-    /// Attaches the tap to the main run loop and switches it on.
+    /// Attaches the tap to the run loop of the calling thread and switches it on. Its callback
+    /// runs on that thread.
     pub fn attach(self) {
         // SAFETY: `self.0` is a live event tap, never released.
         unsafe {
             let source = CFMachPortCreateRunLoopSource(ptr::null(), self.0, 0);
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
             CGEventTapEnable(self.0, true);
         }
     }
@@ -912,7 +919,58 @@ pub fn secure_input() -> bool {
 
 // ---- run loop and main queue -------------------------------------------------------------------
 
-/// A one-shot timer on the main run loop, made by `schedule`. It holds a reference to the timer,
+/// The run loop of a thread made by `spawn_run_loop`. Other threads hand it jobs.
+pub struct RunLoop(CFRunLoopRef);
+
+// SAFETY: a CFRunLoop may be woken and given blocks from any thread. The reference is retained
+// in `spawn_run_loop` and never released, so it stays valid.
+unsafe impl Send for RunLoop {}
+// SAFETY: as for `Send`, every method is callable from any thread.
+unsafe impl Sync for RunLoop {}
+
+impl RunLoop {
+    /// Runs `job` on the thread of this run loop, after the callback it is in returns. Jobs run in
+    /// the order they were handed over.
+    pub fn perform(&self, job: impl FnOnce() + Send + 'static) {
+        let job = Cell::new(Some(job));
+        let block = RcBlock::new(move || {
+            if let Some(job) = job.take() {
+                job();
+            }
+        });
+        // SAFETY: `self.0` is a live run loop, which copies the block and runs it once on its own
+        // thread. The wake makes a run loop that sleeps notice it.
+        unsafe {
+            CFRunLoopPerformBlock(self.0, kCFRunLoopCommonModes, &block);
+            CFRunLoopWakeUp(self.0);
+        }
+    }
+}
+
+/// Starts a thread named `name` that runs `start` and then its own run loop for the whole
+/// program. Taps attached and timers scheduled on that thread run there.
+pub fn spawn_run_loop(name: &str, start: impl FnOnce() + Send + 'static) -> RunLoop {
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            // SAFETY: the run loop of this thread, retained so that `RunLoop` keeps it valid.
+            let run_loop = unsafe { CFRetain(CFRunLoopGetCurrent()) };
+            let _ = sender.send(RunLoop(run_loop));
+            // A run loop with no source and no timer returns at once, so a timer that never
+            // fires keeps it running while no tap is attached yet.
+            schedule_once(f64::from(u32::MAX), keep_alive);
+            start();
+            // SAFETY: runs the run loop of this thread, which never returns while it has the timer.
+            unsafe { CFRunLoopRun() };
+        })
+        .expect("cannot start a thread");
+    receiver.recv().expect("the new thread sends its run loop")
+}
+
+fn keep_alive() {}
+
+/// A one-shot timer on a run loop, made by `schedule`. It holds a reference to the timer,
 /// released when it is dropped, so drop it once the timer has fired or been cancelled.
 pub struct Timer(CFRunLoopTimerRef);
 
@@ -938,8 +996,8 @@ extern "C" fn timer_fired(_: CFRunLoopTimerRef, handler: *mut c_void) {
     handler();
 }
 
-/// Adds a one-shot timer that calls `handler` after `seconds` to the main run loop. The caller
-/// owns the returned reference.
+/// Adds a one-shot timer that calls `handler` after `seconds` to the run loop of the calling
+/// thread. The caller owns the returned reference.
 fn add_timer(seconds: f64, handler: fn()) -> CFRunLoopTimerRef {
     let mut context = CFRunLoopTimerContext {
         version: 0,
@@ -948,7 +1006,7 @@ fn add_timer(seconds: f64, handler: fn()) -> CFRunLoopTimerRef {
         release: ptr::null(),
         copy_description: ptr::null(),
     };
-    // SAFETY: creates a one-shot timer on the main run loop. CF copies the context, and its
+    // SAFETY: creates a one-shot timer on the current run loop. CF copies the context, and its
     // `info` is a function pointer, which lives for the whole program.
     unsafe {
         let timer = CFRunLoopTimerCreate(
@@ -960,17 +1018,19 @@ fn add_timer(seconds: f64, handler: fn()) -> CFRunLoopTimerRef {
             timer_fired,
             &mut context,
         );
-        CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+        CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, kCFRunLoopCommonModes);
         timer
     }
 }
 
-/// Calls `handler` once after `seconds` on the main run loop. The timer can be cancelled.
+/// Calls `handler` once after `seconds` on the run loop of the calling thread. The timer can be
+/// cancelled.
 pub fn schedule(seconds: f64, handler: fn()) -> Timer {
     Timer(add_timer(seconds, handler))
 }
 
-/// Calls `handler` once after `seconds` on the main run loop, with no way to cancel it.
+/// Calls `handler` once after `seconds` on the run loop of the calling thread, with no way to
+/// cancel it.
 pub fn schedule_once(seconds: f64, handler: fn()) {
     let timer = add_timer(seconds, handler);
     // SAFETY: the run loop holds its own reference until the timer has fired, so ours can go.
