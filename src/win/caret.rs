@@ -14,7 +14,7 @@
 use std::ffi::c_void;
 use std::path::Path;
 
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
 };
@@ -33,10 +33,12 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GUITHREADINFO, GetAncestor, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowThreadProcessId, OBJID_CARET,
+    GetWindowThreadProcessId, OBJID_CARET, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW,
+    WM_NULL,
 };
 use windows::core::Interface;
 
+use crate::debug;
 use crate::hud::{CARET_GAP, HEIGHT, MINI_SCALE, ScreenRect, WIDTH, place_at_caret, wezterm};
 use crate::win::{ime, mingkuai};
 
@@ -71,14 +73,14 @@ pub fn locate(
     // SAFETY: switches this thread's DPI awareness for the duration of the lookup, and restores it.
     let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let found = (|| {
-        let (gui, focus) = gui_thread();
+        let (gui, focus) = debug::timed("gui_thread", gui_thread);
         let candidates: [(&'static str, &dyn Fn() -> Option<ScreenRect>); 3] = [
             ("gui_thread", &|| gui),
             ("msaa", &|| msaa(focus)),
             ("uia", &|| uia.and_then(uia_selection)),
         ];
         for (source, find) in candidates {
-            let caret = find();
+            let caret = debug::timed(source, find);
             let place = caret.and_then(|caret| place_for(caret, source));
             tried.push(format!("{source}={caret:?}"));
             if place.is_some() {
@@ -87,7 +89,7 @@ pub fn locate(
         }
         // WezTerm before Mingkuai: WezTerm tells the input method its cursor only while one types,
         // so the caret that Mingkuai keeps for it is stale after a switch back to it.
-        if wezterm && let Some(caret) = wezterm_cursor(tried) {
+        if wezterm && let Some(caret) = debug::timed("wezterm", || wezterm_cursor(tried)) {
             let place = place_for(caret, "wezterm");
             tried.push(format!("wezterm={caret:?}"));
             if place.is_some() {
@@ -97,7 +99,7 @@ pub fn locate(
         if !mingkuai {
             return None;
         }
-        let caret = mingkuai_caret(tried)?;
+        let caret = debug::timed("mingkuai", || mingkuai_caret(tried))?;
         let place = place_for(caret, "mingkuai");
         tried.push(format!("mingkuai={caret:?}"));
         place
@@ -241,8 +243,34 @@ fn gui_thread() -> (Option<ScreenRect>, HWND) {
     }
 }
 
-/// The caret that the window with the focus exposes through MSAA, in screen coordinates.
+/// How long MSAA waits for the window with the focus to answer a test message before it gives up
+/// on it, in milliseconds.
+const MSAA_PROBE_MS: u32 = 200;
+
+/// Whether `window` answers a message within `MSAA_PROBE_MS`. MSAA asks a window with messages
+/// that have no timeout, so a hung window would hold the worker.
+fn answers(window: HWND) -> bool {
+    // SAFETY: sends WM_NULL, which does nothing, with a timeout. The result goes into a local.
+    unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            MSAA_PROBE_MS,
+            None,
+        )
+        .0 != 0
+    }
+}
+
+/// The caret that the window with the focus exposes through MSAA, in screen coordinates. `None`
+/// also when the window does not answer.
 fn msaa(window: HWND) -> Option<ScreenRect> {
+    if !answers(window) {
+        return None;
+    }
     // SAFETY: asks the window for its caret object and reads its location into locals. The COM
     // object is released when `object` drops.
     unsafe {

@@ -10,11 +10,16 @@ use anyhow::Result;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationValuePattern, TreeScope_Descendants,
-    UIA_ClassNamePropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_ValuePatternId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationValuePattern,
+    TreeScope_Descendants, UIA_ClassNamePropertyId, UIA_IsTextPatternAvailablePropertyId,
+    UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetForegroundWindow};
-use windows::core::w;
+use windows::core::{Interface, w};
+
+/// How long UI Automation waits for a provider to answer a call, in milliseconds. A hung app in
+/// front would otherwise hold the worker, and every hotkey behind it, for ten seconds or more.
+const UIA_TIMEOUT_MS: u32 = 1000;
 
 /// What UI Automation says about the focused element, as far as telling a text field apart goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,10 +96,21 @@ pub struct TrayReader {
 
 impl TrayReader {
     pub fn new() -> Result<Self> {
-        // SAFETY: plain in-process COM activation.
-        Ok(Self {
-            uia: unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? },
-        })
+        // SAFETY: plain in-process COM activation, and two setters on the object it returns.
+        let bounded = unsafe {
+            CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .and_then(|uia| {
+                    uia.SetConnectionTimeout(UIA_TIMEOUT_MS)?;
+                    uia.SetTransactionTimeout(UIA_TIMEOUT_MS)?;
+                    uia.cast::<IUIAutomation>()
+                })
+        };
+        let uia = match bounded {
+            Ok(uia) => uia,
+            // SAFETY: plain in-process COM activation.
+            Err(_) => unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? },
+        };
+        Ok(Self { uia })
     }
 
     /// The UI Automation client, for other lookups on the same thread.
