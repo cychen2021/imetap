@@ -192,11 +192,12 @@ fn on_event(event: &TapEvent) -> bool {
             let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
             let hit = HOTKEYS.with(|h| hotkeys::find(&h.borrow(), code, flags));
             // macOS has no key hold. A key that resolves a waiting double tap would reach the app
-            // before the retype, so it is held back and posted after the retyped letters.
+            // before the retype, so it is held back and posted after the retyped letters. Not while
+            // secure input is on: the system refuses posted keys then, so a held key would be lost.
             let mut held = false;
             retype(|r| {
                 r.tap(tap, now);
-                held = tap == Tap::Double && hit.is_none() && r.has_taken();
+                held = tap == Tap::Double && hit.is_none() && r.has_taken() && !ffi::secure_input();
                 r.key(typed(code, flags), now);
             });
             if held {
@@ -246,9 +247,10 @@ fn on_event(event: &TapEvent) -> bool {
 
 /// Offers a key event to the hold. Returns true when it is held, so the tap swallows it. The keys
 /// the system acts on itself always go through, since a key posted to the app later never reaches
-/// the system.
+/// the system. All keys go through while secure input is on (a password field), since the system
+/// refuses posted keys then, and a held key would be lost.
 fn hold(code: i64, flags: u64, down: bool) -> bool {
-    if system_key(code, flags) {
+    if system_key(code, flags) || ffi::secure_input() {
         return false;
     }
     let event = HeldEvent {
