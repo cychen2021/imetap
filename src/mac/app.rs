@@ -15,9 +15,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSStatusItem};
 use objc2_foundation::{MainThreadMarker, NSPoint};
 
 use super::ffi::{self, Timer};
-use super::hooks::{
-    self, HOLD, HOLD_ARMED, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap,
-};
+use super::hooks::{self, HOLD_ARMED, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap};
 use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
 use super::{
     Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
@@ -28,7 +26,6 @@ use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::hud::{MINI_SCALE, ScreenRect, wezterm};
 use crate::ime_state::{FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target};
-use crate::input::hold::Reason;
 use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
@@ -95,8 +92,6 @@ thread_local! {
     static PER_WINDOW: Cell<bool> = const { Cell::new(false) };
     /// Ends a hold of the keys that was never released.
     static HOLD_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
-    /// The app whose restore holds the keys, which they were typed for.
-    static HOLD_PID: Cell<u32> = const { Cell::new(0) };
     /// When the keys began to be held, on the clock of `now_ms`, for the debug log.
     static HOLD_SINCE: Cell<u64> = const { Cell::new(0) };
     /// How many times `ime_state.startup` has been tried.
@@ -411,10 +406,10 @@ fn hold_for_restore() -> bool {
             HOLD_ARMED.set(true);
             debug::log(|| format!("hold pid={pid} once the modifiers are up"));
         } else {
-            HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
+            hooks::begin_hold();
             debug::log(|| format!("hold pid={pid}"));
         }
-        HOLD_PID.set(pid);
+        hooks::set_hold_pid(pid);
         HOLD_SINCE.set(now_ms());
         if let Some(old) = HOLD_TIMER.take() {
             old.cancel();
@@ -429,17 +424,7 @@ fn hold_for_restore() -> bool {
 /// before it holds the keys for the next app.
 fn release_hold() {
     HOLD_ARMED.set(false);
-    let pid = HOLD_PID.replace(0);
-    let keys = HOLD.with(|h| {
-        let mut h = h.borrow_mut();
-        if !h.is_active() {
-            return Vec::new();
-        }
-        h.release(Reason::Restore);
-        let keys = h.take();
-        h.stop();
-        keys
-    });
+    let (pid, keys) = hooks::take_held();
     if let Some(timer) = HOLD_TIMER.take() {
         timer.cancel();
     }
@@ -452,12 +437,7 @@ fn release_hold() {
             )
         });
     }
-    for key in keys {
-        let to = (pid != 0).then_some(pid);
-        if let Err(e) = ffi::post_key_event(key.code, key.flags, key.down, to) {
-            eprintln!("imetap: {e:#}");
-        }
-    }
+    hooks::post_held(pid, &keys);
 }
 
 /// Watches the mode of Mingkuai, which changes inside Mingkuai (for example with Shift) without any

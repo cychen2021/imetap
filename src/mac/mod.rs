@@ -14,6 +14,7 @@ mod hud;
 mod ime;
 mod mingkuai;
 mod tray;
+mod watchdog;
 
 pub use app::run;
 pub use autostart::{
