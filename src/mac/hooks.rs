@@ -7,6 +7,8 @@
 //! borrow `app::STATE`, so they can never collide with a borrow of it.
 
 use std::cell::{Cell, RefCell};
+use std::mem;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, typed_key};
 use super::ffi::{self, EventTap, TapEvent, Timer};
@@ -45,11 +47,59 @@ pub struct HeldEvent {
     pub down: bool,
 }
 
+/// Keys held back while the input state is restored, and the app they were typed for.
+#[derive(Default)]
+struct Held {
+    keys: KeyHold<HeldEvent>,
+    pid: u32,
+}
+
+/// Key presses and releases typed while the input state is restored (`[ime_state]`). Modifier
+/// changes go through, since each held event carries its flags. The main thread holds and replays
+/// them, and the watchdog replays them before it switches the tap off, so that keys that then go
+/// straight to the app never overtake them.
+static HOLD: LazyLock<Mutex<Held>> = LazyLock::new(Mutex::default);
+
+fn held() -> MutexGuard<'static, Held> {
+    HOLD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sets the app that the keys held from now on are typed for.
+pub fn set_hold_pid(pid: u32) {
+    held().pid = pid;
+}
+
+/// Starts holding the keys for a restore.
+pub fn begin_hold() {
+    held().keys.begin(Reason::Restore);
+}
+
+/// Ends the hold and gives the app the keys were typed for (0 when none is known) and the held
+/// keys, in order.
+pub fn take_held() -> (u32, Vec<HeldEvent>) {
+    let mut held = held();
+    let pid = mem::take(&mut held.pid);
+    if !held.keys.is_active() {
+        return (pid, Vec::new());
+    }
+    held.keys.release(Reason::Restore);
+    let keys = held.keys.take();
+    held.keys.stop();
+    (pid, keys)
+}
+
+/// Posts held keys, in order, to the app `pid`, or to the app in front when it is 0.
+pub fn post_held(pid: u32, keys: &[HeldEvent]) {
+    for key in keys {
+        let to = (pid != 0).then_some(pid);
+        if let Err(e) = ffi::post_key_event(key.code, key.flags, key.down, to) {
+            eprintln!("imetap: {e:#}");
+        }
+    }
+}
+
 thread_local! {
     pub static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
-    /// Key presses and releases typed while the input state is restored (`[ime_state]`). Modifier
-    /// changes go through, since each held event carries its flags.
-    pub static HOLD: RefCell<KeyHold<HeldEvent>> = RefCell::new(KeyHold::default());
     /// A restore may follow a focus change that came while a modifier was down, so the hold starts
     /// once every modifier is up.
     pub static HOLD_ARMED: Cell<bool> = const { Cell::new(false) };
@@ -188,7 +238,7 @@ fn on_event(event: &TapEvent) -> bool {
             hud_onset(|o| o.key(Press::Modifier, now_ms()));
             let modifiers = ffi::FLAG_SHIFT | ffi::FLAG_CONTROL | ffi::FLAG_ALT | ffi::FLAG_COMMAND;
             if flags & modifiers == 0 && HOLD_ARMED.with(|a| a.replace(false)) {
-                HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
+                begin_hold();
             }
         }
         ffi::KEY_DOWN => {
@@ -261,7 +311,7 @@ fn hold(code: i64, flags: u64, down: bool) -> bool {
         flags,
         down,
     };
-    HOLD.with(|h| h.borrow_mut().capture(event))
+    held().keys.capture(event)
 }
 
 /// Whether a key is one of the system's own shortcuts: Command+Tab and Command+` switch apps and

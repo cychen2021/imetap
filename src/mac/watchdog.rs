@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::ffi::{self, EventTap};
+use super::hooks;
 use crate::debug;
 
 /// How long the main thread may be busy in one step before the tap goes off.
@@ -72,9 +73,17 @@ fn watch(tap: EventTap) {
         let stuck = !SLEEPING.load(Ordering::Relaxed) && busy_ms > STALL_MS;
         if stuck && !TAP_OFF.load(Ordering::Relaxed) {
             TAP_OFF.store(true, Ordering::Relaxed);
+            // Keys held for a restore go first, before the keys that pass the tap from now on.
+            let (pid, keys) = hooks::take_held();
+            hooks::post_held(pid, &keys);
             tap.disable();
             off_since = now;
-            debug::log(|| format!("watchdog: main thread busy for {busy_ms} ms, tap off"));
+            debug::log(|| {
+                format!(
+                    "watchdog: main thread busy for {busy_ms} ms, posted {} held keys, tap off",
+                    keys.len()
+                )
+            });
         } else if !stuck && TAP_OFF.load(Ordering::Relaxed) {
             TAP_OFF.store(false, Ordering::Relaxed);
             tap.enable();
