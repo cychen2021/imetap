@@ -7,10 +7,12 @@
 //! marks. When the main thread has been busy in one step for longer than `STALL_MS`, the thread
 //! switches the tap off, so that keys and clicks go straight to the apps, and switches it on again
 //! once the main thread moves on. While the tap is off, hotkeys, Ctrl taps and held keys do not
-//! work.
+//! work, but they would not work either while the main thread is stuck. The watchdog checks every
+//! `CHECK_EVERY` only while the main run loop is awake. While it sleeps, which is most of the
+//! time, the watchdog waits until the main run loop wakes up.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,9 @@ static EPOCH: OnceLock<Instant> = OnceLock::new();
 static LAST_STEP_MS: AtomicU64 = AtomicU64::new(0);
 /// The main run loop sleeps, which is no stall.
 static SLEEPING: AtomicBool = AtomicBool::new(false);
+/// The lock and the signal that wake the watchdog when the main run loop wakes up.
+static WAKE_LOCK: Mutex<()> = Mutex::new(());
+static WAKE: Condvar = Condvar::new();
 /// The watchdog switched the tap off.
 static TAP_OFF: AtomicBool = AtomicBool::new(false);
 
@@ -60,13 +65,32 @@ fn now_ms() -> u64 {
 /// Marks a step of the main run loop. `sleeping` is true when the run loop is about to sleep.
 fn main_step(sleeping: bool) {
     LAST_STEP_MS.store(now_ms(), Ordering::Relaxed);
-    SLEEPING.store(sleeping, Ordering::Relaxed);
+    let was_sleeping = SLEEPING.swap(sleeping, Ordering::Relaxed);
+    if was_sleeping && !sleeping {
+        // Under the lock, so that the watchdog cannot miss the signal between its check of
+        // `SLEEPING` and its wait.
+        let _lock = WAKE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        WAKE.notify_one();
+    }
 }
 
-/// Checks the main thread every `CHECK_EVERY`, for the whole program.
+/// Waits while the main run loop sleeps.
+fn wait_while_sleeping() {
+    let mut lock = WAKE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    while SLEEPING.load(Ordering::Relaxed) {
+        lock = WAKE.wait(lock).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// Checks the main thread every `CHECK_EVERY` while its run loop is awake, for the whole program.
 fn watch(tap: EventTap) {
     let mut off_since = 0;
     loop {
+        // With the tap off it checks on, so that it switches the tap on even when the main run
+        // loop went back to sleep since the last check.
+        if !TAP_OFF.load(Ordering::Relaxed) {
+            wait_while_sleeping();
+        }
         thread::sleep(CHECK_EVERY);
         let now = now_ms();
         let busy_ms = now.saturating_sub(LAST_STEP_MS.load(Ordering::Relaxed));
