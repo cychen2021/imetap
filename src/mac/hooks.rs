@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use super::app::{Action, REMINDER, act_later, log_telemetry, note_activity, typed_key};
 use super::ffi::{self, EventTap, TapEvent, Timer};
 use super::hotkeys::{self, Hotkey};
+use super::watchdog;
 use crate::hud::reminder::now_ms;
 use crate::input::hold::{KeyHold, Reason};
 use crate::input::onset::{HudOnset, Press};
@@ -99,6 +100,7 @@ pub fn start_event_tap() {
     };
     MAIN_TAP.with(|t| t.set(Some(tap)));
     tap.attach();
+    watchdog::start(tap);
     if REMINDER.with(|r| r.borrow().is_some()) || telemetry_enabled() {
         start_activity_tap();
     }
@@ -144,8 +146,9 @@ fn on_activity(event: &TapEvent) -> bool {
 /// Handles an event of the main tap. Returns false to swallow it.
 fn on_event(event: &TapEvent) -> bool {
     if event.kind == TapEvent::DISABLED {
-        // The system switches a slow tap off. Switch it back on.
-        if let Some(tap) = MAIN_TAP.with(Cell::get) {
+        // The system switches a slow tap off. Switch it back on, unless the watchdog keeps it off
+        // while the main thread is stuck.
+        if let Some(tap) = MAIN_TAP.with(Cell::get).filter(|_| !watchdog::tap_off()) {
             tap.enable();
         }
         return true;

@@ -40,6 +40,7 @@ type CFIndex = isize;
 type CFRunLoopRef = *const c_void;
 type CFRunLoopSourceRef = *const c_void;
 type CFRunLoopTimerRef = *const c_void;
+type CFRunLoopObserverRef = *const c_void;
 type CFMachPortRef = *const c_void;
 type CGEventRef = *mut c_void;
 type CGEventTapProxy = *mut c_void;
@@ -47,6 +48,7 @@ type CGEventTapProxy = *mut c_void;
 type CGEventTapCallBack =
     extern "C" fn(CGEventTapProxy, u32, CGEventRef, *mut c_void) -> CGEventRef;
 type CFRunLoopTimerCallBack = extern "C" fn(CFRunLoopTimerRef, *mut c_void);
+type CFRunLoopObserverCallBack = extern "C" fn(CFRunLoopObserverRef, u64, *mut c_void);
 type CFNotificationCallback =
     extern "C" fn(*const c_void, *mut c_void, CFStringRef, *const c_void, *const c_void);
 type AXObserverCallback = extern "C" fn(CFTypeRef, CFTypeRef, CFStringRef, *mut c_void);
@@ -169,6 +171,15 @@ unsafe extern "C" {
     fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
     fn CFRunLoopRemoveSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
     fn CFRunLoopAddTimer(rl: CFRunLoopRef, timer: CFRunLoopTimerRef, mode: CFStringRef);
+    fn CFRunLoopObserverCreate(
+        allocator: *const c_void,
+        activities: u64,
+        repeats: bool,
+        order: CFIndex,
+        callout: CFRunLoopObserverCallBack,
+        context: *mut c_void,
+    ) -> CFRunLoopObserverRef;
+    fn CFRunLoopAddObserver(rl: CFRunLoopRef, observer: CFRunLoopObserverRef, mode: CFStringRef);
     fn CFRunLoopTimerCreate(
         allocator: *const c_void,
         fire_date: f64,
@@ -792,6 +803,12 @@ pub type TapHandler = fn(&TapEvent) -> bool;
 #[derive(Clone, Copy)]
 pub struct EventTap(CFMachPortRef);
 
+// SAFETY: a tap may be switched on and off from any thread, and it is never released, so the
+// reference stays valid. Its callback still runs only on the run loop it is attached to.
+unsafe impl Send for EventTap {}
+// SAFETY: as for `Send`, `enable` and `disable` are callable from any thread.
+unsafe impl Sync for EventTap {}
+
 extern "C" fn tap_fired(
     _: CGEventTapProxy,
     kind: u32,
@@ -859,10 +876,17 @@ impl EventTap {
         }
     }
 
-    /// Switches the tap back on after the system switched it off.
+    /// Switches the tap back on after the system or `disable` switched it off.
     pub fn enable(self) {
         // SAFETY: `self.0` is a live event tap, never released.
         unsafe { CGEventTapEnable(self.0, true) };
+    }
+
+    /// Switches the tap off, so that events pass without waiting for its callback. Callable from
+    /// any thread.
+    pub fn disable(self) {
+        // SAFETY: `self.0` is a live event tap, never released.
+        unsafe { CGEventTapEnable(self.0, false) };
     }
 }
 
@@ -911,6 +935,43 @@ pub fn secure_input() -> bool {
 }
 
 // ---- run loop and main queue -------------------------------------------------------------------
+
+/// `kCFRunLoopBeforeTimers`, `kCFRunLoopBeforeSources`, `kCFRunLoopBeforeWaiting` and
+/// `kCFRunLoopAfterWaiting`: the points of a turn of a run loop.
+const RUN_LOOP_TURN: u64 = 2 | 4 | 32 | 64;
+/// `kCFRunLoopBeforeWaiting`.
+const RUN_LOOP_BEFORE_WAITING: u64 = 32;
+
+/// Calls `handler` at each step of a turn of the main run loop, in every mode, with true when the
+/// run loop is about to sleep and false at the other steps.
+pub fn observe_main_run_loop(handler: fn(bool)) {
+    extern "C" fn observed(_: CFRunLoopObserverRef, activity: u64, handler: *mut c_void) {
+        // SAFETY: `handler` is the `fn(bool)` that `observe_main_run_loop` put in the context.
+        let handler = unsafe { mem::transmute::<*mut c_void, fn(bool)>(handler) };
+        handler(activity == RUN_LOOP_BEFORE_WAITING);
+    }
+    let mut context = CFRunLoopTimerContext {
+        version: 0,
+        info: handler as *mut c_void,
+        retain: ptr::null(),
+        release: ptr::null(),
+        copy_description: ptr::null(),
+    };
+    // SAFETY: an observer context has the layout of a timer context. CF copies it, and its `info`
+    // is a function pointer, which lives for the whole program. The observer is kept for the
+    // whole program.
+    unsafe {
+        let observer = CFRunLoopObserverCreate(
+            ptr::null(),
+            RUN_LOOP_TURN,
+            true,
+            0,
+            observed,
+            (&raw mut context).cast(),
+        );
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
+    }
+}
 
 /// A one-shot timer on the main run loop, made by `schedule`. It holds a reference to the timer,
 /// released when it is dropped, so drop it once the timer has fired or been cancelled.
