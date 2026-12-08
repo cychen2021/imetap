@@ -8,10 +8,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use windows::Win32::Foundation::{
@@ -32,9 +33,9 @@ use windows::core::{PCWSTR, w};
 
 use super::caret::TagPlace;
 use super::hooks::{
-    self, FAST_READ, HOLD, HOLD_ENABLED, HUD_PENDING, Hooks, MAIN, REMIND_PENDING, REMINDER,
-    RESTORE_HINT, RESTORE_HOLD_WINDOW, RETYPE, RETYPE_ENABLED, TAP, TAP_ENABLED, TELEMETRY_EVENTS,
-    WAIT_FOR_TEXT,
+    self, FAST_READ, HOLD, HOLD_ENABLED, HOLD_TIMEOUT_MS, HUD_PENDING, Hooks, MAIN, REMIND_PENDING,
+    REMINDER, RESTORE_HINT, RESTORE_HOLD_WINDOW, RETYPE, RETYPE_ENABLED, TAP, TAP_ENABLED,
+    TELEMETRY_EVENTS, WAIT_FOR_TEXT,
 };
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
 use super::hud::{Hud, Kind};
@@ -66,9 +67,10 @@ pub const WM_TRIPLE_TAP: u32 = WM_APP + 7;
 /// The reminder wants the HUD shown.
 pub const WM_REMIND: u32 = WM_APP + 5;
 
-/// From the worker: the double tap has been applied, so the keys it held back may be replayed.
+/// From the switcher: the double tap has been applied, or dropped, so the keys it held back may be
+/// replayed.
 const WM_DRAIN: u32 = WM_APP + 8;
-/// From the worker: held-back keys were replayed, so the next ones may go.
+/// From the switcher: held-back keys were replayed, so the next ones may go.
 const WM_REPLAYED: u32 = WM_APP + 13;
 /// From the worker: the state of the foreground window `wparam` was read and restored if needed,
 /// so the keys held back for it may be replayed.
@@ -97,19 +99,64 @@ const FAST_DEBOUNCE_MS: u32 = 50;
 /// input method's server may not be up yet.
 const STARTUP_ATTEMPTS: u32 = 10;
 const STARTUP_RETRY: Duration = Duration::from_secs(1);
-/// How long the worker waits after a toggle before releasing the held-back keys, for the input
+/// How long the switcher waits after a toggle before releasing the held-back keys, for the input
 /// method to apply it.
 const APPLY: Duration = Duration::from_millis(50);
+/// A switch that waited longer than this is dropped. The hold has given the keys typed after it
+/// back by then, in the old mode, and a switch that came later would flip the mode under them.
+const STALE: Duration = Duration::from_millis(HOLD_TIMEOUT_MS as u64);
 
-/// Work for the worker thread.
-enum Job {
+/// Held while the input method or its mode is changed: by a switch of the user on the switcher,
+/// and by a restore or the startup state on the worker.
+static SWITCHING: Mutex<()> = Mutex::new(());
+
+/// How many switches of the user the switcher has made, counted under `SWITCHING`. Each
+/// `Job::Switched` carries its number. A restore while the worker has not yet taken the
+/// `Job::Switched` of the last switch would undo that switch.
+static SWITCHES: AtomicU64 = AtomicU64::new(0);
+
+/// A switch of the user.
+enum Switch {
+    /// Switch to an input method (a hotkey).
     Set(Ime),
+    /// Toggle Chinese/English (a double tap).
     Toggle,
     /// Toggle and type the letters of the run again in the new mode.
     Retype {
         letters: Box<Letters>,
         /// The foreground window when the double tap was handled, where the letters were typed.
         window: isize,
+    },
+}
+
+/// Work for the switcher thread, which changes the input method for the user and sends keys. It
+/// never waits for a reading of the worker, so a hung app that holds the worker cannot hold a
+/// switch, or the keys that a double tap holds back.
+enum Action {
+    /// A switch, and when it was asked for.
+    Switch(Switch, Instant),
+    /// Replay keys that were held back.
+    Replay(Vec<HeldKey>),
+    /// Add the context to a telemetry event and append its line to the log. The event and the
+    /// foreground window when it happened. It runs here, so that the mode it reads is the one
+    /// before any toggle that followed the event.
+    Telemetry(Event, isize),
+}
+
+/// Work for the worker thread.
+enum Job {
+    /// The switcher made a switch of the user. Read the state and show it.
+    Switched {
+        /// What it was, for the debug log.
+        label: String,
+        /// The window in front before the switch, which the switch belongs to.
+        before: isize,
+        error: Option<String>,
+        /// Wait for the input method to apply it before reading. A switch of input method has
+        /// waited for itself.
+        settle: bool,
+        /// Its number in `SWITCHES`.
+        number: u64,
     },
     /// Just read the state.
     Probe,
@@ -120,17 +167,10 @@ enum Job {
     /// Read the state for the reminder, which shows it.
     Remind,
     /// Read the state for a typing key, a typing onset when `onset`.
-    Typed {
-        onset: bool,
-    },
+    Typed { onset: bool },
     /// The mode of Mingkuai changed inside Mingkuai. Read the state and show it if Mingkuai is the
     /// active input method.
     MingkuaiMode,
-    /// Add the context to a telemetry event and append its line to the log.
-    /// The event and the foreground window when it happened.
-    Telemetry(Event, isize),
-    /// Replay keys that were held back.
-    Replay(Vec<HeldKey>),
     /// Find the caret, for a showing of the tag (`hud.position = "adhere"`). The snapshot to show,
     /// and the foreground window it was read for.
     Locate(Snapshot, isize),
@@ -173,6 +213,7 @@ struct App {
     /// The tag at the caret, for `hud.position = "adhere"`.
     tag: Hud,
     jobs: Sender<Job>,
+    actions: Sender<Action>,
     outcomes: Arc<Mutex<VecDeque<Outcome>>>,
     located: Arc<Mutex<VecDeque<Located>>>,
     /// When the HUD shows, with the last state read.
@@ -222,6 +263,8 @@ pub fn run(config: Config) -> Result<()> {
         debug::log(|| warning.to_string());
     }
     let startup = settings.startup;
+    let (actions, actions_rx) = channel();
+    spawn_switcher(actions_rx, jobs.clone(), hwnd.0 as isize);
     spawn_worker(
         rx,
         jobs.clone(),
@@ -263,6 +306,7 @@ pub fn run(config: Config) -> Result<()> {
             hud,
             tag,
             jobs,
+            actions,
             outcomes,
             located,
             rule,
@@ -310,6 +354,88 @@ fn send(job: Job) {
     });
 }
 
+fn act(action: Action) {
+    APP.with(|a| {
+        if let Some(app) = a.borrow().as_ref() {
+            let _ = app.actions.send(action);
+        }
+    });
+}
+
+/// Takes the switches of the user and the keys to send, in order, off the worker. A switch hands
+/// the worker a `Job::Switched` to read the state it ended in.
+fn spawn_switcher(rx: Receiver<Action>, jobs: Sender<Job>, main: isize) {
+    thread::spawn(move || {
+        init_com();
+        let engine = Engine::new();
+        // The context of the last onset, for the error that may follow it.
+        let mut last_onset: Option<(u64, Context)> = None;
+        let post = |message: u32| {
+            // SAFETY: posting to the main window handle, which outlives the switcher.
+            unsafe { PostMessageW(Some(HWND(main as *mut _)), message, WPARAM(0), LPARAM(0)).ok() };
+        };
+        for action in rx {
+            let (switch, at) = match action {
+                Action::Switch(switch, at) => (switch, at),
+                Action::Replay(keys) => {
+                    let sent = debug::timed(&format!("action replay {} keys", keys.len()), || {
+                        ime_hotkey::replay(&keys)
+                    });
+                    if let Err(e) = sent {
+                        eprintln!("imetap: {e:#}");
+                    }
+                    post(WM_REPLAYED);
+                    continue;
+                }
+                Action::Telemetry(event, window) => {
+                    debug::timed("action telemetry", || {
+                        log_telemetry(&engine, &mut last_onset, event, window)
+                    });
+                    continue;
+                }
+            };
+            let label = match &switch {
+                Switch::Set(ime) => format!("set {ime:?}"),
+                Switch::Toggle => "toggle".to_string(),
+                // Only the length: the letters are private.
+                Switch::Retype { letters, .. } => format!("retype {} letters", letters.len()),
+            };
+            let toggled = !matches!(switch, Switch::Set(_));
+            let step = format!("action {label}");
+            let switching = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+            let waited = at.elapsed();
+            if waited > STALE {
+                // The hold has given the keys back already, so there is nothing to drain. A drain
+                // now could let go of the keys that a later double tap holds.
+                drop(switching);
+                debug::log(|| format!("{step} dropped: it waited {} ms", waited.as_millis()));
+                continue;
+            }
+            let before = engine.foreground();
+            let result = debug::timed(&step, || match switch {
+                Switch::Set(ime) => engine.set_and_wait(ime),
+                Switch::Toggle => engine.toggle(),
+                Switch::Retype { letters, window } => engine.retype(&letters, window),
+            });
+            let number = SWITCHES.fetch_add(1, Ordering::SeqCst) + 1;
+            if toggled {
+                // The toggle and any retyped letters are in. Let the input method apply it, then
+                // release the held-back keys.
+                thread::sleep(APPLY);
+                post(WM_DRAIN);
+            }
+            drop(switching);
+            let _ = jobs.send(Job::Switched {
+                label,
+                before,
+                error: result.err().map(|e| format!("{e:#}")),
+                settle: toggled,
+                number,
+            });
+        }
+    });
+}
+
 /// Watches the mode of Mingkuai, which changes inside Mingkuai (for example with Shift) without
 /// any system event. Each change becomes `Job::MingkuaiMode`. When the server is not running, it
 /// tries again every few seconds.
@@ -349,26 +475,21 @@ fn spawn_worker(
         let mut ime_state = settings
             .follows_focus()
             .then(|| ImeState::new(settings.clone()));
-        // The context of the last onset, for the error that may follow it.
-        let mut last_onset: Option<(u64, Context)> = None;
+        // The number of the last switch of the user whose `Job::Switched` this worker took.
+        let mut seen_switches = 0;
         let post = |message: u32| {
             // SAFETY: posting to the main window handle, which outlives the worker.
             unsafe { PostMessageW(Some(HWND(main as *mut _)), message, WPARAM(0), LPARAM(0)).ok() };
         };
         for job in rx {
             let label = match &job {
-                Job::Set(ime) => format!("set {ime:?}"),
-                Job::Toggle => "toggle".to_string(),
-                // Only the length: the letters are private.
-                Job::Retype { letters, .. } => format!("retype {} letters", letters.len()),
+                Job::Switched { label, .. } => label.clone(),
                 Job::Show => "show".to_string(),
                 Job::Remind => "remind".to_string(),
                 Job::Typed { onset } => format!("typed onset={onset}"),
                 Job::MingkuaiMode => "mingkuai mode".to_string(),
                 Job::Probe => "probe".to_string(),
                 Job::Check => "check".to_string(),
-                Job::Replay(keys) => format!("replay {} keys", keys.len()),
-                Job::Telemetry(..) => "telemetry".to_string(),
                 Job::Locate(..) => "locate".to_string(),
                 Job::Startup {
                     target, attempt, ..
@@ -376,17 +497,15 @@ fn spawn_worker(
             };
             let job_step = format!("job {label}");
             let step = |name: &str| format!("{job_step} / {name}");
-            let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
-            let set = matches!(job, Job::Set(_));
             // The state after it is the user's choice in that window.
-            let user_switch = matches!(
-                job,
-                Job::Set(_) | Job::Toggle | Job::Retype { .. } | Job::MingkuaiMode
-            );
+            let user_switch = matches!(job, Job::Switched { .. } | Job::MingkuaiMode);
             // The window in front before the action, which a switch of the user belongs to.
-            let before = engine.foreground();
+            let before = match job {
+                Job::Switched { before, .. } => before,
+                _ => engine.foreground(),
+            };
             // The target, the attempt and the window that startup acts on.
-            let startup = match job {
+            let mut startup = match job {
                 Job::Startup {
                     target,
                     attempt,
@@ -401,50 +520,45 @@ fn spawn_worker(
                 Job::Typed { onset } => Some(onset),
                 _ => None,
             };
-            let (action, mut force) = match job {
-                Job::Set(ime) => (
-                    Some(debug::timed(&step("set"), || engine.set_and_wait(ime))),
-                    true,
-                ),
+            let mut settle = false;
+            let (mut error, mut force) = match job {
+                Job::Switched {
+                    error,
+                    settle: wait,
+                    number,
+                    ..
+                } => {
+                    settle = wait;
+                    seen_switches = number;
+                    (error, true)
+                }
                 Job::Startup { target, .. } => {
                     // Startup acts on the window in front when imetapd started, never on one
                     // the user moved to while it was retrying.
                     if startup.is_some_and(|(_, _, window)| window == before) {
-                        (
-                            Some(debug::timed(&step("apply"), || engine.apply(target))),
-                            false,
-                        )
+                        let applied = debug::timed(&step("apply"), || {
+                            let _switching = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+                            // A switch of the user since imetapd started wins over the startup
+                            // state.
+                            (SWITCHES.load(Ordering::SeqCst) == 0).then(|| engine.apply(target))
+                        });
+                        match applied {
+                            Some(applied) => (applied.err().map(|e| format!("{e:#}")), false),
+                            None => {
+                                debug::log(|| "startup dropped: the user switched".to_string());
+                                // Not retried.
+                                startup = None;
+                                (None, false)
+                            }
+                        }
                     } else {
                         debug::log(|| "startup dropped: another window is in front".to_string());
                         (None, false)
                     }
                 }
-                Job::Toggle => (
-                    Some(debug::timed(&step("toggle"), || engine.toggle())),
-                    true,
-                ),
-                Job::Retype { letters, window } => (
-                    Some(debug::timed(&step("retype"), || {
-                        engine.retype(&letters, window)
-                    })),
-                    true,
-                ),
                 Job::Show => (None, true),
                 Job::Probe | Job::Check | Job::MingkuaiMode | Job::Remind | Job::Typed { .. } => {
                     (None, false)
-                }
-                Job::Telemetry(event, window) => {
-                    debug::timed(&step("context"), || {
-                        log_telemetry(&engine, &mut last_onset, event, window)
-                    });
-                    continue;
-                }
-                Job::Replay(keys) => {
-                    if let Err(e) = debug::timed(&step("send"), || ime_hotkey::replay(&keys)) {
-                        eprintln!("imetap: {e:#}");
-                    }
-                    post(WM_REPLAYED);
-                    continue;
                 }
                 Job::Locate(snapshot, window) => {
                     // The focus moved on since the state was read, so this showing is stale. The
@@ -481,15 +595,8 @@ fn spawn_worker(
                     continue;
                 }
             };
-            if toggled {
-                // The toggle and any retyped letters are in. Let the input method apply it, then release the held-back keys.
-                thread::sleep(APPLY);
-                post(WM_DRAIN);
-            }
-            let mut error = action.and_then(Result::err).map(|e| format!("{e:#}"));
-            if force && !set {
-                // Let the input method apply the change before reading it back. A switch has
-                // waited for itself.
+            if settle {
+                // Let the input method apply the change before reading it back.
                 thread::sleep(SETTLE);
             }
             if let Some((target, attempt, window)) = startup
@@ -520,7 +627,14 @@ fn spawn_worker(
                 // `follow_focus` finds that window no longer in front and records nothing.
                 let read_in = if user_switch { before } else { window };
                 if let Some(restore) = debug::timed(&step("follow focus"), || {
-                    follow_focus(&engine, state, read_in, snapshot, user_switch)
+                    follow_focus(
+                        &engine,
+                        state,
+                        read_in,
+                        snapshot,
+                        user_switch,
+                        seen_switches,
+                    )
                 }) {
                     snapshot = restore.snapshot;
                     if let Some(e) = restore.error {
@@ -588,13 +702,16 @@ struct Restore {
 
 /// Hands a reading of the foreground window `window` to `[ime_state]`, and restores the state it
 /// plans. `user_switch` marks the reading after a switch of the user, which is recorded, never
-/// restored over. Returns what a restore ended in, `None` when there was none.
+/// restored over. `seen_switches` is the number of the last switch whose `Job::Switched` the
+/// worker took: a restore is skipped while a later switch waits to be recorded, since the plan was
+/// made from a reading that may come before it. Returns what a restore ended in, `None` when there was none.
 fn follow_focus(
     engine: &Engine,
     state: &mut ImeState,
     window: isize,
     snapshot: Snapshot,
     user_switch: bool,
+    seen_switches: u64,
 ) -> Option<Restore> {
     let pid = ime::window_pid(window);
     // A reading belongs to the window only if focus stayed there while it was taken. imetap's own
@@ -619,7 +736,16 @@ fn follow_focus(
     let Plan::Apply(target) = state.reading(&key, snapshot) else {
         return None;
     };
-    let applied = engine.apply(target);
+    let applied = {
+        let _switching = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+        // The user switched, and the worker has not yet recorded it, so the plan would undo the
+        // switch. Its `Job::Switched` records the state for this window.
+        if SWITCHES.load(Ordering::SeqCst) != seen_switches {
+            debug::log(|| format!("restore {target:?} skipped: the user switched"));
+            return None;
+        }
+        engine.apply(target)
+    };
     thread::sleep(SETTLE);
     let after = engine.snapshot();
     state.restored(after);
@@ -656,7 +782,7 @@ fn log_telemetry(
     window: isize,
 ) {
     // The mode is read now. That is still before any toggle that followed the event, since the
-    // worker takes its jobs in order.
+    // switcher takes its actions in order.
     let read = || Context {
         exe: ime::window_exe(window),
         snapshot: engine.snapshot(),
@@ -867,22 +993,23 @@ fn drain(hwnd: HWND) {
         // SAFETY: stops the timer set in `begin_hold`. Fails harmlessly when it is not running.
         unsafe { KillTimer(Some(hwnd), TIMER_HOLD).ok() };
     } else {
-        send(Job::Replay(held));
+        act(Action::Replay(held));
     }
 }
 
-/// The job of a double tap: retype the run of letters it took, or just toggle.
-fn toggle_job() -> Job {
+/// The action of a double tap: retype the run of letters it took, or just toggle.
+fn toggle_action() -> Action {
     let letters = RETYPE.with(|r| r.borrow_mut().take_for_toggle());
     hooks::telemetry_double_tap(!letters.is_empty());
-    if letters.is_empty() {
-        Job::Toggle
+    let switch = if letters.is_empty() {
+        Switch::Toggle
     } else {
-        Job::Retype {
+        Switch::Retype {
             letters: Box::new(letters),
             window: ime::foreground(),
         }
-    }
+    };
+    Action::Switch(switch, Instant::now())
 }
 
 /// Adds the tray icon (`add`) or brings it up to date, and frees the icon it replaces.
@@ -1029,12 +1156,12 @@ unsafe extern "system" fn window_proc(
         WM_HOTKEY => {
             if let Some(ime) = HOTKEY_IMES.get(wparam.0) {
                 debug::log(|| format!("hotkey {ime:?}"));
-                send(Job::Set(*ime));
+                act(Action::Switch(Switch::Set(*ime), Instant::now()));
             }
             LRESULT(0)
         }
         WM_TAP => {
-            send(toggle_job());
+            act(toggle_action());
             LRESULT(0)
         }
         WM_TAP_PENDING => {
@@ -1047,7 +1174,7 @@ unsafe extern "system" fn window_proc(
             // SAFETY: stops the timer set above.
             unsafe { KillTimer(Some(hwnd), TIMER_TRIPLE).ok() };
             if TAP.with(|t| t.borrow_mut().expire()) == Tap::Double {
-                send(toggle_job());
+                act(toggle_action());
             }
             LRESULT(0)
         }
@@ -1131,7 +1258,7 @@ unsafe extern "system" fn window_proc(
             let events: Vec<(Event, isize)> =
                 TELEMETRY_EVENTS.with(|q| q.borrow_mut().drain(..).collect());
             for (event, window) in events {
-                send(Job::Telemetry(event, window));
+                act(Action::Telemetry(event, window));
             }
             LRESULT(0)
         }
