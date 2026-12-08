@@ -110,8 +110,9 @@ const STALE: Duration = Duration::from_millis(HOLD_TIMEOUT_MS as u64);
 /// and by a restore or the startup state on the worker.
 static SWITCHING: Mutex<()> = Mutex::new(());
 
-/// How many switches of the user the switcher has made, counted under `SWITCHING`. A restore that
-/// the worker planned from a reading taken before the count moved would undo the switch.
+/// How many switches of the user the switcher has made, counted under `SWITCHING`. Each
+/// `Job::Switched` carries its number. A restore while the worker has not yet taken the
+/// `Job::Switched` of the last switch would undo that switch.
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 
 /// A switch of the user.
@@ -154,6 +155,8 @@ enum Job {
         /// Wait for the input method to apply it before reading. A switch of input method has
         /// waited for itself.
         settle: bool,
+        /// Its number in `SWITCHES`.
+        number: u64,
     },
     /// Just read the state.
     Probe,
@@ -414,7 +417,7 @@ fn spawn_switcher(rx: Receiver<Action>, jobs: Sender<Job>, main: isize) {
                 Switch::Toggle => engine.toggle(),
                 Switch::Retype { letters, window } => engine.retype(&letters, window),
             });
-            SWITCHES.fetch_add(1, Ordering::SeqCst);
+            let number = SWITCHES.fetch_add(1, Ordering::SeqCst) + 1;
             if toggled {
                 // The toggle and any retyped letters are in. Let the input method apply it, then
                 // release the held-back keys.
@@ -427,6 +430,7 @@ fn spawn_switcher(rx: Receiver<Action>, jobs: Sender<Job>, main: isize) {
                 before,
                 error: result.err().map(|e| format!("{e:#}")),
                 settle: toggled,
+                number,
             });
         }
     });
@@ -471,6 +475,8 @@ fn spawn_worker(
         let mut ime_state = settings
             .follows_focus()
             .then(|| ImeState::new(settings.clone()));
+        // The number of the last switch of the user whose `Job::Switched` this worker took.
+        let mut seen_switches = 0;
         let post = |message: u32| {
             // SAFETY: posting to the main window handle, which outlives the worker.
             unsafe { PostMessageW(Some(HWND(main as *mut _)), message, WPARAM(0), LPARAM(0)).ok() };
@@ -519,9 +525,11 @@ fn spawn_worker(
                 Job::Switched {
                     error,
                     settle: wait,
+                    number,
                     ..
                 } => {
                     settle = wait;
+                    seen_switches = number;
                     (error, true)
                 }
                 Job::Startup { target, .. } => {
@@ -613,15 +621,20 @@ fn spawn_worker(
                 }
             }
             let window = engine.foreground();
-            // Taken before the reading, so that a switch of the user during it shows.
-            let switches = SWITCHES.load(Ordering::SeqCst);
             let mut snapshot = debug::timed(&step("snapshot"), || engine.snapshot());
             if let Some(state) = ime_state.as_mut() {
                 // A switch belongs to the window it was made in. When focus moved during it,
                 // `follow_focus` finds that window no longer in front and records nothing.
                 let read_in = if user_switch { before } else { window };
                 if let Some(restore) = debug::timed(&step("follow focus"), || {
-                    follow_focus(&engine, state, read_in, snapshot, user_switch, switches)
+                    follow_focus(
+                        &engine,
+                        state,
+                        read_in,
+                        snapshot,
+                        user_switch,
+                        seen_switches,
+                    )
                 }) {
                     snapshot = restore.snapshot;
                     if let Some(e) = restore.error {
@@ -689,15 +702,16 @@ struct Restore {
 
 /// Hands a reading of the foreground window `window` to `[ime_state]`, and restores the state it
 /// plans. `user_switch` marks the reading after a switch of the user, which is recorded, never
-/// restored over. `switches` is the count of `SWITCHES` before the reading: a restore is skipped
-/// when the user switched since. Returns what a restore ended in, `None` when there was none.
+/// restored over. `seen_switches` is the number of the last switch whose `Job::Switched` the
+/// worker took: a restore is skipped while a later switch waits to be recorded, since the plan was
+/// made from a reading that may come before it. Returns what a restore ended in, `None` when there was none.
 fn follow_focus(
     engine: &Engine,
     state: &mut ImeState,
     window: isize,
     snapshot: Snapshot,
     user_switch: bool,
-    switches: u64,
+    seen_switches: u64,
 ) -> Option<Restore> {
     let pid = ime::window_pid(window);
     // A reading belongs to the window only if focus stayed there while it was taken. imetap's own
@@ -724,9 +738,9 @@ fn follow_focus(
     };
     let applied = {
         let _switching = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
-        // The user switched after `snapshot` was read, so the plan would undo the switch. Its
-        // `Job::Switched` records the state for this window.
-        if SWITCHES.load(Ordering::SeqCst) != switches {
+        // The user switched, and the worker has not yet recorded it, so the plan would undo the
+        // switch. Its `Job::Switched` records the state for this window.
+        if SWITCHES.load(Ordering::SeqCst) != seen_switches {
             debug::log(|| format!("restore {target:?} skipped: the user switched"));
             return None;
         }
