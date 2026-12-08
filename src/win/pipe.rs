@@ -141,6 +141,8 @@ impl Pipe {
             }
             Err(e) => return Err(e.into()),
         }
+        // An operation that ended at once has filled in `overlapped` too, so its count comes from
+        // the same place as that of one that was pending.
         let mut moved = 0;
         // SAFETY: the operation has ended, and the count goes into a local.
         unsafe { GetOverlappedResult(self.handle, &overlapped, &mut moved, false)? };
