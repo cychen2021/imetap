@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -108,6 +109,10 @@ const STALE: Duration = Duration::from_millis(HOLD_TIMEOUT_MS as u64);
 /// Held while the input method or its mode is changed: by a switch of the user on the switcher,
 /// and by a restore or the startup state on the worker.
 static SWITCHING: Mutex<()> = Mutex::new(());
+
+/// How many switches of the user the switcher has made, counted under `SWITCHING`. A restore that
+/// the worker planned from a reading taken before the count moved would undo the switch.
+static SWITCHES: AtomicU64 = AtomicU64::new(0);
 
 /// A switch of the user.
 enum Switch {
@@ -409,6 +414,7 @@ fn spawn_switcher(rx: Receiver<Action>, jobs: Sender<Job>, main: isize) {
                 Switch::Toggle => engine.toggle(),
                 Switch::Retype { letters, window } => engine.retype(&letters, window),
             });
+            SWITCHES.fetch_add(1, Ordering::SeqCst);
             if toggled {
                 // The toggle and any retyped letters are in. Let the input method apply it, then
                 // release the held-back keys.
@@ -493,7 +499,7 @@ fn spawn_worker(
                 _ => engine.foreground(),
             };
             // The target, the attempt and the window that startup acts on.
-            let startup = match job {
+            let mut startup = match job {
                 Job::Startup {
                     target,
                     attempt,
@@ -524,9 +530,19 @@ fn spawn_worker(
                     if startup.is_some_and(|(_, _, window)| window == before) {
                         let applied = debug::timed(&step("apply"), || {
                             let _switching = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
-                            engine.apply(target)
+                            // A switch of the user since imetapd started wins over the startup
+                            // state.
+                            (SWITCHES.load(Ordering::SeqCst) == 0).then(|| engine.apply(target))
                         });
-                        (applied.err().map(|e| format!("{e:#}")), false)
+                        match applied {
+                            Some(applied) => (applied.err().map(|e| format!("{e:#}")), false),
+                            None => {
+                                debug::log(|| "startup dropped: the user switched".to_string());
+                                // Not retried.
+                                startup = None;
+                                (None, false)
+                            }
+                        }
                     } else {
                         debug::log(|| "startup dropped: another window is in front".to_string());
                         (None, false)
@@ -597,13 +613,15 @@ fn spawn_worker(
                 }
             }
             let window = engine.foreground();
+            // Taken before the reading, so that a switch of the user during it shows.
+            let switches = SWITCHES.load(Ordering::SeqCst);
             let mut snapshot = debug::timed(&step("snapshot"), || engine.snapshot());
             if let Some(state) = ime_state.as_mut() {
                 // A switch belongs to the window it was made in. When focus moved during it,
                 // `follow_focus` finds that window no longer in front and records nothing.
                 let read_in = if user_switch { before } else { window };
                 if let Some(restore) = debug::timed(&step("follow focus"), || {
-                    follow_focus(&engine, state, read_in, snapshot, user_switch)
+                    follow_focus(&engine, state, read_in, snapshot, user_switch, switches)
                 }) {
                     snapshot = restore.snapshot;
                     if let Some(e) = restore.error {
@@ -671,13 +689,15 @@ struct Restore {
 
 /// Hands a reading of the foreground window `window` to `[ime_state]`, and restores the state it
 /// plans. `user_switch` marks the reading after a switch of the user, which is recorded, never
-/// restored over. Returns what a restore ended in, `None` when there was none.
+/// restored over. `switches` is the count of `SWITCHES` before the reading: a restore is skipped
+/// when the user switched since. Returns what a restore ended in, `None` when there was none.
 fn follow_focus(
     engine: &Engine,
     state: &mut ImeState,
     window: isize,
     snapshot: Snapshot,
     user_switch: bool,
+    switches: u64,
 ) -> Option<Restore> {
     let pid = ime::window_pid(window);
     // A reading belongs to the window only if focus stayed there while it was taken. imetap's own
@@ -704,6 +724,12 @@ fn follow_focus(
     };
     let applied = {
         let _switching = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+        // The user switched after `snapshot` was read, so the plan would undo the switch. Its
+        // `Job::Switched` records the state for this window.
+        if SWITCHES.load(Ordering::SeqCst) != switches {
+            debug::log(|| format!("restore {target:?} skipped: the user switched"));
+            return None;
+        }
         engine.apply(target)
     };
     thread::sleep(SETTLE);
