@@ -29,7 +29,7 @@ fn call(request: &[u8]) -> Result<Vec<u8>> {
 /// Calls `on_mode` with the mode now and after each change, until the connection fails. It blocks,
 /// so run it on its own thread.
 pub fn watch(mut on_mode: impl FnMut(bool)) -> Result<()> {
-    let pipe = open()?;
+    let pipe = open()?.wait_forever();
     pipe.write(&watch_mode_request())?;
     loop {
         on_mode(parse_mode_reply(&read_reply(&pipe)?)?);

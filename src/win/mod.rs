@@ -100,8 +100,8 @@ impl Engine {
 
     /// The state of the foreground window's input method.
     pub fn snapshot(&self) -> Snapshot {
-        let ime = ime::current();
-        let snapshot = Snapshot::new(ime, self.chinese(ime));
+        let ime = debug::timed("ime", ime::current);
+        let snapshot = Snapshot::new(ime, debug::timed("mode", || self.chinese(ime)));
         match ime {
             Ime::Other => {
                 ime::other_name().map_or(snapshot, |name| snapshot.with_other_name(&name))
@@ -144,7 +144,11 @@ impl Engine {
     /// change, key press or click checks again. Any other bare window is a custom-drawn app, which
     /// tells nothing and counts as a text field.
     pub fn focus_in_text_field(&self) -> (bool, Option<uia::FocusInfo>) {
-        let read = || self.tray.as_ref().and_then(uia::TrayReader::focus_info);
+        let read = || {
+            debug::timed("uia focus", || {
+                self.tray.as_ref().and_then(uia::TrayReader::focus_info)
+            })
+        };
         let bare = |info: &Option<uia::FocusInfo>| info.is_some_and(|i| i.is_bare_window());
         let class = uia::foreground_class();
         let chromium = |info: &Option<uia::FocusInfo>| {

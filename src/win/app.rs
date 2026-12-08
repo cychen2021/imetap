@@ -234,6 +234,14 @@ pub fn run(config: Config) -> Result<()> {
     if mingkuai_wire::enabled() {
         spawn_mingkuai_watcher(hwnd.0 as isize);
     }
+    debug::watch_stalls(|| {
+        let window = ime::foreground();
+        format!(
+            "window={} exe={}",
+            uia::foreground_class(),
+            ime::window_exe(window)
+        )
+    });
 
     let tap = TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms);
     TAP.with(|t| *t.borrow_mut() = tap);
@@ -366,6 +374,8 @@ fn spawn_worker(
                     target, attempt, ..
                 } => format!("startup {target:?} #{attempt}"),
             };
+            let job_step = format!("job {label}");
+            let step = |name: &str| format!("{job_step} / {name}");
             let toggled = matches!(job, Job::Toggle | Job::Retype { .. });
             let set = matches!(job, Job::Set(_));
             // The state after it is the user's choice in that window.
@@ -392,29 +402,45 @@ fn spawn_worker(
                 _ => None,
             };
             let (action, mut force) = match job {
-                Job::Set(ime) => (Some(engine.set_and_wait(ime)), true),
+                Job::Set(ime) => (
+                    Some(debug::timed(&step("set"), || engine.set_and_wait(ime))),
+                    true,
+                ),
                 Job::Startup { target, .. } => {
                     // Startup acts on the window in front when imetapd started, never on one
                     // the user moved to while it was retrying.
                     if startup.is_some_and(|(_, _, window)| window == before) {
-                        (Some(engine.apply(target)), false)
+                        (
+                            Some(debug::timed(&step("apply"), || engine.apply(target))),
+                            false,
+                        )
                     } else {
                         debug::log(|| "startup dropped: another window is in front".to_string());
                         (None, false)
                     }
                 }
-                Job::Toggle => (Some(engine.toggle()), true),
-                Job::Retype { letters, window } => (Some(engine.retype(&letters, window)), true),
+                Job::Toggle => (
+                    Some(debug::timed(&step("toggle"), || engine.toggle())),
+                    true,
+                ),
+                Job::Retype { letters, window } => (
+                    Some(debug::timed(&step("retype"), || {
+                        engine.retype(&letters, window)
+                    })),
+                    true,
+                ),
                 Job::Show => (None, true),
                 Job::Probe | Job::Check | Job::MingkuaiMode | Job::Remind | Job::Typed { .. } => {
                     (None, false)
                 }
                 Job::Telemetry(event, window) => {
-                    log_telemetry(&engine, &mut last_onset, event, window);
+                    debug::timed(&step("context"), || {
+                        log_telemetry(&engine, &mut last_onset, event, window)
+                    });
                     continue;
                 }
                 Job::Replay(keys) => {
-                    if let Err(e) = ime_hotkey::replay(&keys) {
+                    if let Err(e) = debug::timed(&step("send"), || ime_hotkey::replay(&keys)) {
                         eprintln!("imetap: {e:#}");
                     }
                     post(WM_REPLAYED);
@@ -428,11 +454,13 @@ fn spawn_worker(
                         continue;
                     }
                     let mut tried = Vec::new();
-                    let place = engine.locate_caret(
-                        snapshot.ime == Ime::Mingkuai,
-                        wezterm_caret,
-                        &mut tried,
-                    );
+                    let place = debug::timed(&step("caret"), || {
+                        engine.locate_caret(
+                            snapshot.ime == Ime::Mingkuai,
+                            wezterm_caret,
+                            &mut tried,
+                        )
+                    });
                     if engine.foreground() != window {
                         debug::log(|| "caret skipped: the foreground window changed".to_string());
                         continue;
@@ -486,13 +514,14 @@ fn spawn_worker(
                 }
             }
             let window = engine.foreground();
-            let mut snapshot = engine.snapshot();
+            let mut snapshot = debug::timed(&step("snapshot"), || engine.snapshot());
             if let Some(state) = ime_state.as_mut() {
                 // A switch belongs to the window it was made in. When focus moved during it,
                 // `follow_focus` finds that window no longer in front and records nothing.
                 let read_in = if user_switch { before } else { window };
-                if let Some(restore) = follow_focus(&engine, state, read_in, snapshot, user_switch)
-                {
+                if let Some(restore) = debug::timed(&step("follow focus"), || {
+                    follow_focus(&engine, state, read_in, snapshot, user_switch)
+                }) {
                     snapshot = restore.snapshot;
                     if let Some(e) = restore.error {
                         force = true;
@@ -512,23 +541,25 @@ fn spawn_worker(
                 };
             }
             let (text_focus, focus) = if check {
-                engine.focus_in_text_field()
+                debug::timed(&step("text field"), || engine.focus_in_text_field())
             } else {
                 (true, None)
             };
             if force || mingkuai_mode || reminder || typed.is_some() {
                 debug::log(|| {
                     format!(
-                        "job {label} window={} error={error:?} snapshot={snapshot:?}",
-                        uia::foreground_class()
+                        "job {label} window={} exe={} error={error:?} snapshot={snapshot:?}",
+                        uia::foreground_class(),
+                        ime::window_exe(window)
                     )
                 });
             }
             if check {
                 debug::log(|| {
                     format!(
-                        "check window={} snapshot={snapshot:?} text_focus={text_focus} focus={focus:?}",
-                        uia::foreground_class()
+                        "check window={} exe={} snapshot={snapshot:?} text_focus={text_focus} focus={focus:?}",
+                        uia::foreground_class(),
+                        ime::window_exe(window)
                     )
                 });
             }
