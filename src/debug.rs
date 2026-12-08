@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::thread;
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The log stops growing at this size and starts over.
@@ -29,11 +29,13 @@ static ENABLED: OnceLock<bool> = OnceLock::new();
 /// Held while a line is written, so that lines from several threads never run into each other.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// The steps that `timed` runs, innermost last, for `watch_stalls`.
+/// The steps that `timed` runs on all threads, for `watch_stalls`. The steps of one thread are in
+/// the order they started, innermost last.
 static STEPS: Mutex<Vec<Step>> = Mutex::new(Vec::new());
 
 /// A step that `timed` runs.
 struct Step {
+    thread: ThreadId,
     name: String,
     since: Instant,
     /// How many times `watch_stalls` logged it.
@@ -83,13 +85,15 @@ pub fn timed<T>(name: &str, f: impl FnOnce() -> T) -> T {
     if !enabled() {
         return f();
     }
+    let thread = thread::current().id();
     let chain = {
         let mut steps = STEPS.lock().unwrap();
-        let chain = match steps.last() {
+        let chain = match steps.iter().rev().find(|s| s.thread == thread) {
             Some(outer) => format!("{} / {name}", outer.name),
             None => name.to_string(),
         };
         steps.push(Step {
+            thread,
             name: chain.clone(),
             since: Instant::now(),
             reported: 0,
@@ -97,7 +101,11 @@ pub fn timed<T>(name: &str, f: impl FnOnce() -> T) -> T {
         chain
     };
     let value = f();
-    let step = STEPS.lock().unwrap().pop();
+    let step = {
+        let mut steps = STEPS.lock().unwrap();
+        let innermost = steps.iter().rposition(|s| s.thread == thread);
+        innermost.map(|i| steps.remove(i))
+    };
     if let Some(step) = step {
         let took = step.since.elapsed();
         if took > SLOW || step.reported > 0 {
@@ -107,8 +115,8 @@ pub fn timed<T>(name: &str, f: impl FnOnce() -> T) -> T {
     value
 }
 
-/// Starts a thread that logs a step of `timed` that has run longer than `STUCK`, with `context`
-/// (such as the window in front), when the log is on.
+/// Starts a thread that logs the innermost step of `timed` on each thread when it has run longer
+/// than `STUCK`, with `context` (such as the window in front), when the log is on.
 pub fn watch_stalls(context: impl Fn() -> String + Send + 'static) {
     if !enabled() {
         return;
@@ -116,18 +124,28 @@ pub fn watch_stalls(context: impl Fn() -> String + Send + 'static) {
     thread::spawn(move || {
         loop {
             thread::sleep(WATCH_EVERY);
-            let stuck = {
+            let stuck: Vec<(String, Duration)> = {
                 let mut steps = STEPS.lock().unwrap();
-                steps.last_mut().and_then(|step| {
+                let mut seen = Vec::new();
+                let mut stuck = Vec::new();
+                for step in steps.iter_mut().rev() {
+                    if seen.contains(&step.thread) {
+                        continue;
+                    }
+                    seen.push(step.thread);
                     let took = step.since.elapsed();
-                    (took >= STUCK * (step.reported + 1)).then(|| {
+                    if took >= STUCK * (step.reported + 1) {
                         step.reported += 1;
-                        (step.name.clone(), took)
-                    })
-                })
+                        stuck.push((step.name.clone(), took));
+                    }
+                }
+                stuck
             };
-            if let Some((name, took)) = stuck {
-                let context = context();
+            if stuck.is_empty() {
+                continue;
+            }
+            let context = context();
+            for (name, took) in stuck {
                 log(|| format!("stuck in {name} for {:.1} s {context}", took.as_secs_f64()));
             }
         }
