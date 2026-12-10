@@ -14,6 +14,7 @@ imetap init                        write the default configuration file
 imetap config edit [--gui]         open the configuration file in $EDITOR (or the default editor)
 imetap config set <key> <value>    change one setting, for example tap.retype true
 imetap config unset <key>          remove one setting, so that it has its default
+imetap --version                   version and the commit it is built from (-dirty: with local changes)
 ```
 
 `mingkuai` works only when `mingkuai_integrate` is on in the configuration (see [Configuration](configuration.md)).
