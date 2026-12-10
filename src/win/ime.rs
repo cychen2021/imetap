@@ -12,7 +12,10 @@ use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ACTIVATE_KEYBOARD_LAYOUT_FLAGS, ActivateKeyboardLayout, GetKeyboardLayout,
+    GetKeyboardLayoutList, HKL,
+};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
     ITfInputProcessorProfiles, TF_INPUTPROCESSORPROFILE, TF_IPP_FLAG_ENABLED, TF_IPPMF_FORSESSION,
@@ -26,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{GUID, PCWSTR, PWSTR};
 
 use super::init_com;
+use crate::debug;
 use crate::protocol::mingkuai;
 use crate::state::Ime;
 
@@ -286,8 +290,14 @@ fn detect() -> Ime {
     }
 }
 
-/// CLSID of the active keyboard text input processor.
+/// CLSID of the active keyboard text input processor of the foreground window.
 pub fn active_tip() -> Option<GUID> {
+    Some(active_profile()?.clsid)
+}
+
+/// The active keyboard profile of the foreground window.
+fn active_profile() -> Option<TF_INPUTPROCESSORPROFILE> {
+    follow_foreground_layout();
     let mgr = profile_mgr().ok()?;
     let mut profile = TF_INPUTPROCESSORPROFILE::default();
     // SAFETY: `profile` is a valid out parameter for the duration of the call.
@@ -295,20 +305,40 @@ pub fn active_tip() -> Option<GUID> {
         mgr.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile)
             .ok()?
     };
-    Some(profile.clsid)
+    Some(profile)
+}
+
+/// Puts this thread on the keyboard layout of the foreground window. TSF answers `GetActiveProfile`
+/// for the calling thread, whose own layout is set at its first input call and does not follow the
+/// foreground. A thread that started on another language, as at login when the default input
+/// language is English, would read the profile of that language while the foreground uses a
+/// Chinese input method. The layout set is the one in effect,
+/// so this switches nothing for the user.
+fn follow_foreground_layout() {
+    let foreground = layout();
+    // SAFETY: reads and sets the layout of this thread only. It reaches no window but those of this
+    // thread, and none of imetap's windows takes typing.
+    unsafe {
+        let own = GetKeyboardLayout(0).0 as usize;
+        if foreground == 0 || own == foreground {
+            return;
+        }
+        let moved =
+            ActivateKeyboardLayout(HKL(foreground as *mut _), ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0));
+        debug::log(|| {
+            format!(
+                "thread layout {own:#x} -> {foreground:#x}: {:?}",
+                moved.map(|_| ())
+            )
+        });
+    }
 }
 
 /// A name for the active input method, for those imetap does not know: the description a text
 /// input processor registers ("Microsoft Pinyin"), or, for a plain keyboard layout, the name of its
 /// language in that language ("Deutsch").
 pub fn other_name() -> Option<String> {
-    let mgr = profile_mgr().ok()?;
-    let mut profile = TF_INPUTPROCESSORPROFILE::default();
-    // SAFETY: `profile` is a valid out parameter for the duration of the call.
-    unsafe {
-        mgr.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile)
-            .ok()?
-    };
+    let profile = active_profile()?;
     if profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR {
         // SAFETY: plain COM activation, and a call whose GUID pointers outlive it.
         let description = unsafe {
