@@ -92,40 +92,42 @@ The revision of 2026-12-25 renamed `hud.position = "adhere"` to `"caret"` and re
 - Docs out of date or in the wrong place: M6, M15, M22, M24, M25, F2 (`docs/usage.md:25`). Size of the docs: Where to Look - 4.
 - Names that carry no information or are not plain words: F3, Where to Look - 5.
 - Tests that check trivial code or repeat others: M27.
-- Large files: `src/win/app.rs` grew back from 600 to 1291 lines, `src/mac/ffi.rs` is 1474 and `src/mac/app.rs` 842. See Where to Look - 1 and 2.
+- Large files: `src/win/app.rs` grew back from 600 to 1291 lines, `src/mac/ffi.rs` is 1474 and `src/mac/app.rs` 842. See Where to Look - 1 and 2. (done, see revision-where-to-look.md: `win/app.rs` and `ffi.rs` are split, `src/mac/app.rs` is not)
 - Compatibility code in a 0.x project: M16.
 
 ## Where to look
 
-### Where to Look - 1: Threads and the key hold on Windows
+The paths, line numbers and names below are those of the reviewed code. The revision of 2026-12-25 split `src/win/app.rs` and `src/mac/ffi.rs`, renamed `input/onset.rs` to `input/typing_start.rs` and moved the caret notes to `docs/caret.md`.
+
+### Where to Look - 1: Threads and the key hold on Windows (done, see revision-where-to-look.md)
 
 What: `src/win/app.rs` (1291 lines) holds the switcher thread, the worker with one 230-line `match job` closure, the restore logic and the queries to the running process. Four globals (`SWITCHING`, `SWITCHES`, `RESTORE_HINT`, the hold) are shared by three long-lived threads, and the hold with its timeouts is split between `src/win/hooks.rs` and `src/win/app.rs`. F1, M1, C3 and C4 all come from this.
 Why now: #21 and #22 added the switcher and the timeouts in this cycle, and each fix so far added a counter or a check.
 Options: (a) split the file (`win/worker.rs`, `win/switcher.rs`, `win/control.rs`) and give the hold one owner: a small state machine with its deadline and a "replay in flight" state, about a day of work. (b) Only split the file. (c) Leave it and fix the defects one by one. Recommended: (a), because the defects share one cause.
 Scope: `src/win/app.rs`, `src/win/hooks.rs`, `src/input/hold.rs`, `docs/architecture.md`. Entry points: `src/win/app.rs:380`, `src/win/app.rs:986`.
 
-### Where to Look - 2: Accessibility on the macOS main thread
+### Where to Look - 2: Accessibility on the macOS main thread (done, see revision-where-to-look.md)
 
 What: the caret search (`focused_caret`, `focused_inside`, `wake_accessibility`, `focused_window` twice per focus change) runs on the main thread, which also runs the event tap. The watchdog switches the tap off when it stalls, so hotkeys and held keys stop working meanwhile. WezTerm and Mingkuai lookups already run on a thread. `src/mac/ffi.rs` is 1474 lines with input sources, Accessibility, taps, run loop and AppKit in one file.
 Why now: the tag and the Chromium and Firefox waking added most of the Accessibility calls in this cycle, and C1 and C2 depend on it.
 Options: (a) move the Accessibility caret lookup to a thread, as `locate_off_main` does, and split `ffi.rs` into `ffi/ax.rs`, `ffi/tap.rs`, `ffi/run_loop.rs`. (b) Only split `ffi.rs`. (c) Leave it and rely on the watchdog. Recommended: (a) if C1 or C2 shows a problem, else (b).
 Scope: `src/mac/ffi.rs`, `src/mac/app.rs` (the caret code: `show_hud`, `retry_caret`, `locate_off_main`, `WOKEN`, `CARET_*`). Entry points: `src/mac/app.rs:648`, `src/mac/ffi.rs:480`.
 
-### Where to Look - 3: Is the telemetry worth its cost?
+### Where to Look - 3: Is the telemetry worth its cost? (done, see revision-where-to-look.md)
 
 What: it adds about 600 lines of Rust, `scripts/telemetry.py`, cross-process signalling on both platforms, extra hook-install conditions, and duplicated code. It counts only errors tied to an onset, and logs a retype that the switcher then refused.
 Why now: it is done on both platforms, and F2 already asks how it is switched.
 Options: (a) keep it, with F2 (a). (b) Keep it until you have the numbers you want, then remove it. (c) Move it to a branch now. Recommended: (a) if you read the reports, else (b) with a date.
 Scope: `src/telemetry/`, `src/input/onset.rs`, both `app.rs` and `hooks.rs`, `scripts/telemetry.py`, `docs/usage.md`.
 
-### Where to Look - 4: The docs are turning into notes on app quirks
+### Where to Look - 4: The docs are turning into notes on app quirks (done, see revision-where-to-look.md)
 
 What: `docs/architecture.md:74` is one paragraph of about 600 words on the caret, and `docs/configuration.md` has long paragraphs on Edge, Firefox, VS Code and WezTerm behaviour. Users need the settings and the known limits. The per-app details are notes for whoever touches the caret code.
 Why now: this cycle added most of it, and each new app adds more.
 Options: (a) a new `docs/caret.md` with a short table per app (what works, what to set), and short summaries in `configuration.md` and `architecture.md` that link it. (b) Split the long paragraphs into lists where they are. (c) Leave it. Recommended: (a).
 Scope: `docs/architecture.md`, `docs/configuration.md`, `docs/index.md`.
 
-### Where to Look - 5: Plain-word names in the code
+### Where to Look - 5: Plain-word names in the code (done, see revision-where-to-look.md)
 
 What: names that say little or clash: "onset" (start of typing), "adhere", "quiet", "poison", `HudRule`, `LENGTH_LEN`, `MINI_SCALE`, and `Break` in `src/input/onset.rs` against `Typed::Break` in `src/input/retype.rs`, which means something else. F3 covers the config keys. This is about the code names behind them.
 Why now: the names spread to many files in this cycle.
