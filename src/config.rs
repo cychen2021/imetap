@@ -158,12 +158,12 @@ pub struct HudConfig {
     pub wait_for_text_field: bool,
     /// Also show it on the first typing key after a pause of `typing_pause_secs`, or after a
     /// click, when the state differs from the one it last showed.
-    pub on_typing_onset: bool,
-    /// The pause for `on_typing_onset`, in seconds.
+    pub on_typing_start: bool,
+    /// The pause for `on_typing_start`, in seconds.
     pub typing_pause_secs: u64,
     /// Passive showings (the window switch and the reminder) wait for the next typing key in their
     /// window, and are dropped when the focus leaves it first.
-    pub quiet: bool,
+    pub wait_for_typing: bool,
     /// How long it stays fully visible, in milliseconds.
     pub duration_ms: u64,
     /// How long it takes to fade in, in milliseconds. 0 for none.
@@ -174,7 +174,7 @@ pub struct HudConfig {
     pub opacity: f32,
     /// Where it shows: the big box near the bottom of the screen, or a small tag at the caret.
     pub position: HudPosition,
-    /// With `position = "adhere"`, ask WezTerm for its cursor through `wezterm cli`, since it
+    /// With `position = "caret"`, ask WezTerm for its cursor through `wezterm cli`, since it
     /// exposes it to no caret source of the system.
     pub wezterm_caret: bool,
     /// Background colour by mode.
@@ -191,14 +191,14 @@ pub struct HudConfig {
 
 /// `hud.position`: where the HUD shows.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum HudPosition {
     /// The big box near the bottom of the screen.
     #[default]
-    Default,
+    Box,
     /// A small tag just above and to the right of the text caret. Where the caret cannot be found,
-    /// that showing falls back to `Default`.
-    Adhere,
+    /// that showing falls back to `Box`.
+    Caret,
 }
 
 /// `[hud.lang_colors]`: the background for Chinese and for English mode, by colour name.
@@ -305,14 +305,14 @@ impl Default for HudConfig {
             enabled: true,
             on_window_switch: true,
             wait_for_text_field: true,
-            on_typing_onset: false,
+            on_typing_start: false,
             typing_pause_secs: 300,
-            quiet: false,
+            wait_for_typing: false,
             duration_ms: 1500,
             fade_in_ms: 350,
             fade_out_ms: 250,
             opacity: 0.85,
-            position: HudPosition::Default,
+            position: HudPosition::Box,
             wezterm_caret: true,
             lang_colors: LangColors::default(),
             ime_colors: ImeColors::default(),
@@ -330,7 +330,7 @@ pub struct ReminderConfig {
     pub mode: ReminderMode,
     /// How long without key, mouse or focus-window activity counts as idle, in seconds.
     pub idle_secs: u64,
-    /// In `resume-and-switch` mode, how long a window must have been used, without the HUD
+    /// In `resume_and_switch` mode, how long a window must have been used, without the HUD
     /// appearing, for leaving it to show the HUD, in seconds.
     pub dwell_secs: u64,
 }
@@ -344,6 +344,14 @@ impl Default for ReminderConfig {
             dwell_secs: 300,
         }
     }
+}
+
+/// `[telemetry]`: the local log of mode errors.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelemetryConfig {
+    /// Whether imetapd writes the log. Off by default.
+    pub enabled: bool,
 }
 
 /// `[tray]`: the tray icon on Windows and the menu bar icon on macOS.
@@ -374,6 +382,7 @@ pub struct Config {
     pub hud: HudConfig,
     pub tray: TrayConfig,
     pub reminder: ReminderConfig,
+    pub telemetry: TelemetryConfig,
     /// The Mingkuai support.
     #[serde(rename = "mingkuai_integrate")]
     pub mingkuai: MingkuaiConfig,
@@ -389,6 +398,7 @@ impl Default for Config {
             hud: HudConfig::default(),
             tray: TrayConfig::default(),
             reminder: ReminderConfig::default(),
+            telemetry: TelemetryConfig::default(),
             mingkuai: MingkuaiConfig::default(),
             ime_state: ImeStateConfig::default(),
         }

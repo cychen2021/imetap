@@ -9,8 +9,6 @@ use std::os::windows::process::CommandExt;
 use std::process::{self, Command, Output};
 use std::{env, fs};
 
-use crate::daemon_path::daemon_exe;
-
 use anyhow::Result;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW,
@@ -18,10 +16,11 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::HSTRING;
 
+use crate::daemon_path::{CREATE_NO_WINDOW, daemon_exe};
+
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "imetap";
 const TASK: &str = "imetap";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn schtasks(args: &[&str]) -> Option<Output> {
     Command::new("schtasks")
@@ -177,6 +176,8 @@ pub fn set(enabled: bool, debug: bool) -> Result<bool> {
 }
 
 fn set_run_entry(enabled: bool, debug: bool) -> Result<()> {
+    // Built first, so that a failure cannot leave the key open.
+    let command = enabled.then(|| run_command(debug)).transpose()?;
     // SAFETY: the key handle is closed before returning and the data slice outlives the call.
     unsafe {
         let mut key = HKEY::default();
@@ -188,8 +189,7 @@ fn set_run_entry(enabled: bool, debug: bool) -> Result<()> {
             &mut key,
         )
         .ok()?;
-        let result = if enabled {
-            let command = run_command(debug)?;
+        let result = if let Some(command) = command {
             let wide: Vec<u8> = command
                 .encode_utf16()
                 .chain(Some(0))

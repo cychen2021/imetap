@@ -3,8 +3,8 @@
 //!
 //! The main tap sees keys and clicks: it feeds the Ctrl tap detector and swallows hotkeys. A
 //! listen-only tap sees mouse movement, for the reminder and telemetry. Creating a tap needs the Accessibility
-//! permission. Until it is granted the creation is retried every few seconds. The callbacks never
-//! borrow `app::STATE`, so they can never collide with a borrow of it.
+//! permission. Until it is granted the creation is retried every few seconds. The callbacks only
+//! try to borrow `app::STATE` (`try_borrow_mut`), so they never collide with a borrow of it.
 
 use std::cell::{Cell, RefCell};
 use std::mem;
@@ -17,9 +17,9 @@ use super::watchdog;
 use crate::debug;
 use crate::hud::reminder::now_ms;
 use crate::input::hold::{KeyHold, Reason};
-use crate::input::onset::{HudOnset, Press};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
+use crate::input::typing_start::{HudTypingStart, Press};
 use crate::telemetry::{self, Telemetry};
 
 const KEYCODE_CTRL_LEFT: i64 = 59;
@@ -79,10 +79,11 @@ pub fn begin_hold() {
 /// keys, in order.
 pub fn take_held() -> (u32, Vec<HeldEvent>) {
     let mut held = held();
-    let pid = mem::take(&mut held.pid);
+    // The app set for a hold that has not started stays set.
     if !held.keys.is_active() {
-        return (pid, Vec::new());
+        return (0, Vec::new());
     }
+    let pid = mem::take(&mut held.pid);
     held.keys.release(Reason::Restore);
     let keys = held.keys.take();
     held.keys.stop();
@@ -117,15 +118,17 @@ thread_local! {
     /// A key (code and flags) that resolved a waiting double tap and was held back, to be posted
     /// after the retype.
     static TRAILING: Cell<Option<(u16, u64)>> = const { Cell::new(None) };
+    /// The key of `TRAILING`, whose repeats and release are swallowed until it has been posted.
+    static SWALLOWED: Cell<Option<u16>> = const { Cell::new(None) };
     /// The Accessibility prompt has been shown, so retries check silently.
     static PROMPTED: Cell<bool> = const { Cell::new(false) };
     /// `None` when telemetry is off. It is fed with the wall clock of `now_ms`, since the clock
     /// of the tap's events is not documented.
     static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
-    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`). On the clock of
+    /// `None` unless the HUD shows on typing starts (`hud.on_typing_start`). On the clock of
     /// `now_ms`, like telemetry.
-    static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
-    /// A passive showing waits for the next typing key (`hud.quiet`). The main thread sets it
+    static HUD_TYPING_START: RefCell<Option<HudTypingStart>> = const { RefCell::new(None) };
+    /// A passive showing waits for the next typing key (`hud.wait_for_typing`). The main thread sets it
     /// after each reading.
     pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
     /// When the last double tap, or the first tap of one, was recognised, on the clock of `now_ms`.
@@ -151,7 +154,7 @@ pub fn start_event_tap() {
     };
     MAIN_TAP.with(|t| t.set(Some(tap)));
     tap.attach();
-    watchdog::start(tap);
+    watchdog::start(tap, telemetry_enabled());
     if REMINDER.with(|r| r.borrow().is_some()) || telemetry_enabled() {
         start_activity_tap();
     }
@@ -237,19 +240,23 @@ fn on_event(event: &TapEvent) -> bool {
                 let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
                 retype(|r| {
                     r.tap(tap, now);
-                    r.key(Typed::Break, now);
+                    r.key(Typed::Other, now);
                 });
                 telemetry(|t| t.key(telemetry::Key::Other, now_ms()));
                 on_tap(tap);
             }
             // Shift, Ctrl, Option, Command and Caps Lock type nothing alone.
-            hud_onset(|o| o.key(Press::Modifier, now_ms()));
+            hud_typing_start(|o| o.key(Press::Modifier, now_ms()));
             let modifiers = ffi::FLAG_SHIFT | ffi::FLAG_CONTROL | ffi::FLAG_ALT | ffi::FLAG_COMMAND;
             if flags & modifiers == 0 && HOLD_ARMED.with(|a| a.replace(false)) {
                 begin_hold();
             }
         }
         ffi::KEY_DOWN => {
+            // A repeat of the held-back key would get there before the retyped letters.
+            if SWALLOWED.get() == Some(code as u16) {
+                return false;
+            }
             let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
             let hit = HOTKEYS.with(|h| hotkeys::find(&h.borrow(), code, flags));
             // macOS has no key hold. A key that resolves a waiting double tap would reach the app
@@ -263,6 +270,7 @@ fn on_event(event: &TapEvent) -> bool {
             });
             if held {
                 TRAILING.with(|t| t.set(Some((code as u16, flags))));
+                SWALLOWED.set(Some(code as u16));
             }
             telemetry(|t| t.key(telemetry_key(code, flags), now_ms()));
             hud_key(code, flags);
@@ -280,6 +288,9 @@ fn on_event(event: &TapEvent) -> bool {
             }
         }
         ffi::KEY_UP => {
+            if SWALLOWED.get() == Some(code as u16) {
+                return false;
+            }
             if hold(code, flags, false) {
                 return false;
             }
@@ -295,7 +306,7 @@ fn on_event(event: &TapEvent) -> bool {
                 t.click(now_ms());
                 None
             });
-            hud_onset(|o| {
+            hud_typing_start(|o| {
                 o.click(now_ms());
                 false
             });
@@ -337,7 +348,7 @@ fn system_key(code: i64, flags: u64) -> bool {
 /// Sorts a key press for the run of letters to retype.
 fn typed(code: i64, flags: u64) -> Typed {
     if flags & (ffi::FLAG_SHIFT | ffi::FLAG_ALT | ffi::FLAG_COMMAND) != 0 {
-        Typed::Break
+        Typed::Other
     } else if LETTER_KEYCODES.contains(&code) {
         Typed::Letter(Letter {
             vk: code as u32,
@@ -346,16 +357,16 @@ fn typed(code: i64, flags: u64) -> Typed {
     } else if code == KEYCODE_DELETE {
         Typed::Backspace
     } else {
-        Typed::Break
+        Typed::Other
     }
 }
 
-/// Feeds the run of letters to retype, when that is on.
 /// Sets the pause that ends a run of letters to retype.
 pub fn set_retype_pause(ms: u64) {
     RETYPE.with(|r| r.borrow_mut().set_pause_ms(ms));
 }
 
+/// Feeds the run of letters to retype, when that is on.
 fn retype(update: impl FnOnce(&mut Retype)) {
     if RETYPE_ENABLED.with(Cell::get) {
         RETYPE.with(|r| update(&mut r.borrow_mut()));
@@ -372,7 +383,7 @@ pub fn focus_changed() {
     });
 }
 
-/// Sorts a key press for the typing onsets of the HUD. A key that types a character is typing,
+/// Sorts a key press for the typing starts of the HUD. A key that types a character is typing,
 /// unless Command, Control or Option makes it a shortcut.
 fn hud_press(code: i64, flags: u64) -> Press {
     let printable = ((0..=50).contains(&code) && code != KEYCODE_RETURN && code != KEYCODE_TAB)
@@ -384,32 +395,33 @@ fn hud_press(code: i64, flags: u64) -> Press {
     }
 }
 
-/// Feeds the typing onsets of the HUD, when they are on. Returns true for an onset that shows the
-/// HUD.
-fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
-    HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update))
+/// Feeds the typing starts of the HUD, when they are on. Returns true for a typing start that shows
+/// the HUD.
+fn hud_typing_start(update: impl FnOnce(&mut HudTypingStart) -> bool) -> bool {
+    HUD_TYPING_START.with(|o| o.borrow_mut().as_mut().is_some_and(update))
 }
 
-/// Handles a key press for the HUD: a typing onset (`hud.on_typing_onset`), or a typing key while
-/// a showing waits for one (`hud.quiet`), reads the state once the tap callback returns, once for
+/// Handles a key press for the HUD: a typing start (`hud.on_typing_start`), or a typing key while
+/// a showing waits for one (`hud.wait_for_typing`), reads the state once the tap callback returns, once for
 /// both.
 fn hud_key(code: i64, flags: u64) {
     let pending = HUD_PENDING.with(Cell::get);
-    if !pending && HUD_ONSET.with(|o| o.borrow().is_none()) {
+    if !pending && HUD_TYPING_START.with(|o| o.borrow().is_none()) {
         return;
     }
     let press = hud_press(code, flags);
-    let onset = hud_onset(|o| o.key(press, now_ms()));
-    if onset || (press == Press::Typing && pending) {
+    let typing_start = hud_typing_start(|o| o.key(press, now_ms()));
+    if typing_start || (press == Press::Typing && pending) {
         // Further keys need not ask until the main thread has read the state.
         HUD_PENDING.with(|p| p.set(false));
-        ffi::run_on_main(move || typed_key(onset));
+        ffi::run_on_main(move || typed_key(typing_start));
     }
 }
 
-/// Turns the typing onsets of the HUD on with a pause of `pause_secs`, or off with `None`.
-pub fn set_hud_onset(pause_secs: Option<u64>) {
-    HUD_ONSET.with(|o| *o.borrow_mut() = pause_secs.map(|secs| HudOnset::new(secs, now_ms())));
+/// Turns the typing starts of the HUD on with a pause of `pause_secs`, or off with `None`.
+pub fn set_hud_typing_start(pause_secs: Option<u64>) {
+    HUD_TYPING_START
+        .with(|o| *o.borrow_mut() = pause_secs.map(|secs| HudTypingStart::new(secs, now_ms())));
 }
 
 /// Sorts a key press for telemetry. A letter with Command, Control or Option held is a shortcut,
@@ -447,6 +459,11 @@ pub fn set_telemetry(on: bool, idle_secs: u64) {
 /// Whether telemetry is on in this process.
 fn telemetry_enabled() -> bool {
     TELEMETRY.with(|t| t.borrow().is_some())
+}
+
+/// The key held back for a retype has been posted, so its events pass again.
+pub fn trailing_posted() {
+    SWALLOWED.set(None);
 }
 
 /// The action of a double tap: retype the run of letters it took, or just toggle.

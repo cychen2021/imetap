@@ -39,7 +39,7 @@ use crate::debug;
 use crate::hud::ScreenRect;
 
 /// Size of the length before each message, in bytes.
-pub const LENGTH_LEN: usize = 4;
+pub const LENGTH_BYTES: usize = 4;
 /// Replies longer than this are an error. The server limit is 1 MiB.
 pub const MAX_REPLY_LEN: usize = 1 << 20;
 
@@ -73,18 +73,54 @@ pub fn socket_path() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join("Library/Application Support/Mingkuai/mingkuaid.sock"))
 }
 
+/// Reads one reply body: the length prefix, then that many bytes. `read_exact` fills the buffer
+/// from the platform's connection.
+pub fn read_reply(mut read_exact: impl FnMut(&mut [u8]) -> Result<()>) -> Result<Vec<u8>> {
+    let mut prefix = [0u8; LENGTH_BYTES];
+    read_exact(&mut prefix)?;
+    let mut body = vec![0u8; parse_length(prefix)?];
+    read_exact(&mut body)?;
+    Ok(body)
+}
+
+/// The requests to the server, over a platform's call.
+pub struct Server {
+    /// Sends one request on a connection of its own and returns the reply body.
+    pub call: fn(&[u8]) -> Result<Vec<u8>>,
+}
+
+impl Server {
+    /// Whether Mingkuai is in Chinese mode. The mode is the same in all applications.
+    pub fn is_chinese(&self) -> Result<bool> {
+        parse_mode_reply(&(self.call)(&get_mode_request())?)
+    }
+
+    /// Puts Mingkuai into Chinese or English mode, in all applications.
+    pub fn set_chinese(&self, chinese: bool) -> Result<()> {
+        parse_mode_reply(&(self.call)(&set_mode_request(chinese))?).map(|_| ())
+    }
+
+    /// The caret that Mingkuai's text service last reported, `None` before its first report.
+    pub fn caret(&self) -> Result<Option<Caret>> {
+        parse_caret_reply(&(self.call)(&get_caret_request())?)
+    }
+}
+
 /// Watches the mode over one connection. `watch` is the platform's call that connects, sends
-/// `"watch_mode"` and hands each mode to its callback until the connection ends. The first mode is
-/// the mode at the time of the connection, not a change, so `on_change` runs for the later ones
-/// only. Returns when the connection fails or ends.
+/// `"watch_mode"` and hands each mode to its callback until the connection ends. `last` is the last
+/// mode seen, on this connection or one before. The first mode of a connection is the mode at that
+/// time, so `on_change` runs for it only when it differs from `last` (the server restarted in
+/// another mode). It runs for every later one. Returns when the connection fails or ends.
 pub fn watch_changes(
     watch: impl Fn(&mut dyn FnMut(bool)) -> Result<()>,
     on_change: impl Fn(),
+    last: &mut Option<bool>,
 ) -> Result<()> {
     let mut first = true;
     watch(&mut |chinese| {
         debug::log(|| format!("mingkuai mode chinese={chinese} first={first}"));
-        if !mem::replace(&mut first, false) {
+        let before = last.replace(chinese);
+        if !mem::replace(&mut first, false) || before.is_some_and(|before| before != chinese) {
             on_change();
         }
     })
@@ -96,8 +132,9 @@ pub fn keep_watching(
     watch: impl Fn(&mut dyn FnMut(bool)) -> Result<()>,
     on_change: impl Fn(),
 ) -> ! {
+    let mut last = None;
     loop {
-        if let Err(e) = watch_changes(&watch, &on_change) {
+        if let Err(e) = watch_changes(&watch, &on_change, &mut last) {
             debug::log(|| format!("mingkuai watch: {e:#}"));
         }
         thread::sleep(WATCH_RETRY);
@@ -126,14 +163,14 @@ pub fn set_mode_request(chinese: bool) -> Vec<u8> {
 }
 
 fn frame(json: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(LENGTH_LEN + json.len());
+    let mut out = Vec::with_capacity(LENGTH_BYTES + json.len());
     out.extend_from_slice(&(json.len() as u32).to_le_bytes());
     out.extend_from_slice(json);
     out
 }
 
 /// The size of the reply body that follows a length prefix.
-pub fn parse_length(prefix: [u8; LENGTH_LEN]) -> Result<usize> {
+pub fn parse_length(prefix: [u8; LENGTH_BYTES]) -> Result<usize> {
     let len = u32::from_le_bytes(prefix) as usize;
     if len > MAX_REPLY_LEN {
         bail!("Mingkuai reply is too large ({len} bytes)");
@@ -260,7 +297,14 @@ mod tests {
             }
             bail!("connection closed")
         };
-        assert!(watch_changes(watch, || changes.set(changes.get() + 1)).is_err());
+        let mut last = None;
+        let on_change = || changes.set(changes.get() + 1);
+        assert!(watch_changes(watch, on_change, &mut last).is_err());
         assert_eq!(changes.get(), 2);
+
+        // A new connection whose first mode differs from the last one seen reports it as well.
+        last = Some(false);
+        assert!(watch_changes(watch, on_change, &mut last).is_err());
+        assert_eq!(changes.get(), 5);
     }
 }

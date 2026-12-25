@@ -6,7 +6,9 @@
 mod app;
 pub mod autostart;
 mod caret;
+mod control;
 mod doubao;
+mod hold;
 mod hooks;
 mod hotkeys;
 mod hud;
@@ -14,12 +16,14 @@ pub mod ime;
 mod ime_hotkey;
 mod mingkuai;
 mod pipe;
+mod switcher;
 mod tray;
 mod uia;
+mod worker;
 
-pub use app::{
-    is_running, request_reload, run, running_debug_log, running_pid, running_telemetry, stop,
-    wait_for_exit,
+pub use app::run;
+pub use control::{
+    is_running, request_reload, running_debug_log, running_pid, stop, wait_for_exit,
 };
 
 use std::hint::black_box;
@@ -39,6 +43,14 @@ use crate::ime_state::Target;
 use crate::input::hold::HeldKey;
 use crate::input::retype::Letters;
 use crate::state::{Ime, Snapshot};
+
+/// Fails when the restore in `window` came too late: the user has started typing there.
+fn check_restore_wanted(window: isize) -> Result<()> {
+    if hold::restore_given_up(window) {
+        bail!("typing had started before the restore was done, so it was dropped");
+    }
+    Ok(())
+}
 
 /// How long a retype waits after cancelling or erasing the letters before it toggles, and after
 /// the toggle before it types them again, for the application and the input method to catch up.
@@ -110,7 +122,7 @@ impl Engine {
         }
     }
 
-    /// Where the tag of `hud.position = "adhere"` goes for the caret of the foreground window, or
+    /// Where the tag of `hud.position = "caret"` goes for the caret of the foreground window, or
     /// `None` when no caret can be found. `mingkuai` asks Mingkuai too, when it is the input
     /// method, and `wezterm` asks `wezterm cli` (`hud.wezterm_caret`). `tried` lists what each
     /// source gave, for the debug log.
@@ -128,7 +140,7 @@ impl Engine {
     fn chinese(&self, ime: Ime) -> Option<bool> {
         match ime {
             Ime::Doubao => doubao::is_chinese().ok(),
-            Ime::Mingkuai => mingkuai::is_chinese().ok(),
+            Ime::Mingkuai => mingkuai::SERVER.is_chinese().ok(),
             Ime::Pinyin => self.tray.as_ref().and_then(|t| t.chinese_mode()),
             _ => None,
         }
@@ -232,6 +244,7 @@ impl Engine {
     pub fn apply(&self, target: Target) -> Result<()> {
         let window = self.foreground();
         if self.ime() != target.ime {
+            check_restore_wanted(window)?;
             self.set_and_wait(target.ime)?;
             if self.foreground() != window {
                 bail!("the foreground window changed during the restore");
@@ -244,8 +257,14 @@ impl Engine {
             return Ok(());
         };
         match target.ime {
-            Ime::Doubao if doubao::is_chinese()? != chinese => doubao::set_chinese(chinese),
-            Ime::Mingkuai if mingkuai::is_chinese()? != chinese => mingkuai::set_chinese(chinese),
+            Ime::Doubao if doubao::is_chinese()? != chinese => {
+                check_restore_wanted(window)?;
+                doubao::set_chinese(chinese)
+            }
+            Ime::Mingkuai if mingkuai::SERVER.is_chinese()? != chinese => {
+                check_restore_wanted(window)?;
+                mingkuai::SERVER.set_chinese(chinese)
+            }
             Ime::Pinyin => self.set_pinyin_mode(chinese, window),
             _ => Ok(()),
         }
@@ -283,6 +302,7 @@ impl Engine {
         if self.foreground() != window || self.ime() != Ime::Pinyin {
             bail!("the foreground window changed before the toggle");
         }
+        check_restore_wanted(window)?;
         ime_hotkey::send_toggle()?;
         let started = Instant::now();
         while started.elapsed() < MODE_CONFIRM {
@@ -301,7 +321,7 @@ impl Engine {
     pub fn toggle(&self) -> Result<()> {
         match ime::current() {
             Ime::Doubao => doubao::set_chinese(!doubao::is_chinese()?),
-            Ime::Mingkuai => mingkuai::set_chinese(!mingkuai::is_chinese()?),
+            Ime::Mingkuai => mingkuai::SERVER.set_chinese(!mingkuai::SERVER.is_chinese()?),
             Ime::Pinyin => ime_hotkey::send_toggle(),
             _ => Ok(()),
         }

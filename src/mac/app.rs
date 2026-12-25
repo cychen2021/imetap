@@ -1,7 +1,8 @@
 //! The resident macOS tool: the main run loop, the actions and the reading of the state. The event
 //! taps, the hotkeys, the status item and the HUD are in `hooks`, `hotkeys`, `tray` and `hud`.
 //!
-//! Everything runs on the main run loop, apart from the thread that watches the mode of Mingkuai.
+//! Everything runs on the main run loop, apart from the tap watchdog, the thread that watches the
+//! mode of Mingkuai and the short-lived threads that ask WezTerm and Mingkuai for the caret.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -17,20 +18,20 @@ use objc2_foundation::{MainThreadMarker, NSPoint};
 use super::ffi::{self, Timer};
 use super::hooks::{self, HOLD_ARMED, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap};
 use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
-use super::{
-    Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
-};
+use super::{Engine, claim_pid, exec_bundle, hotkeys, mingkuai, repair_autostart, tray};
 use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
-use crate::hud::{MINI_SCALE, ScreenRect, wezterm};
-use crate::ime_state::{FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target};
+use crate::hud::{ScreenRect, TAG_SCALE, wezterm};
+use crate::ime_state::{
+    FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target, restore_error,
+};
 use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
-use crate::state::{HudRule, Ime, Reading, Snapshot};
-use crate::telemetry::{self, Context, Event};
+use crate::state::{Ime, Reading, Snapshot, WhenToShow};
+use crate::telemetry::{self, Context, Event, TypingStartContext};
 
 /// How long input-source and focus notifications may settle before the state is read.
 const DEBOUNCE_SECS: f64 = 0.25;
@@ -58,14 +59,14 @@ struct State {
     config: Config,
     engine: Engine,
     hud: Hud,
-    /// The tag at the caret, for `hud.position = "adhere"`.
+    /// The tag at the caret, for `hud.position = "caret"`.
     tag: Hud,
     status_item: Retained<NSStatusItem>,
     /// When the HUD shows, with the last state read.
-    rule: HudRule,
+    when_to_show: WhenToShow,
     probe_timer: Option<Timer>,
-    /// The id and context of the last telemetry onset, which its mode error is tagged with.
-    last_onset: Option<(u64, Context)>,
+    /// The id and context of the last telemetry typing start, which its mode error is tagged with.
+    last_typing_start: TypingStartContext,
     /// `None` when imetap never acts on a focus change.
     ime_state: Option<ImeState>,
     /// `ime_state.startup`.
@@ -81,6 +82,8 @@ thread_local! {
     /// The showing put off for `retry_caret`: its snapshot, its number, the app in front and the
     /// number of tries made.
     static CARET_RETRY: Cell<Option<(Snapshot, u64, u64, u32)>> = const { Cell::new(None) };
+    /// The timer of the next `retry_caret`, cancelled by a new showing.
+    static CARET_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
     /// The app whose accessibility was last woken, and when.
     static WOKEN: Cell<Option<(u64, Instant)>> = const { Cell::new(None) };
     /// The next probe shows the HUD even if nothing changed.
@@ -108,22 +111,24 @@ pub fn run(config: Config) -> Result<()> {
     if let Err(e) = repair_autostart() {
         debug::log(|| format!("cannot repair the login item: {e:#}"));
     }
-    // Before the lock file says that this process takes `SIGUSR1`, which otherwise ends it.
-    ffi::on_signal(ffi::SIGUSR1, telemetry_signal);
+    // Before the lock file names this process, which makes it take `SIGHUP`.
     ffi::on_signal(ffi::SIGHUP, reload_signal);
     claim_pid()?;
     let mtm = MainThreadMarker::new().expect("run must be called on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    ffi::limit_accessibility_waits();
 
     HOTKEYS.with(|h| *h.borrow_mut() = hotkeys::from_config(&config));
     let tap = TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms);
     TAP.with(|t| *t.borrow_mut() = tap);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
     hooks::set_retype_pause(config.tap.retype_pause_ms);
-    hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
+    hooks::set_telemetry(config.telemetry.enabled, config.reminder.idle_secs);
     let hud = &config.hud;
-    hooks::set_hud_onset((hud.enabled && hud.on_typing_onset).then_some(hud.typing_pause_secs));
+    hooks::set_hud_typing_start(
+        (hud.enabled && hud.on_typing_start).then_some(hud.typing_pause_secs),
+    );
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());
@@ -132,8 +137,8 @@ pub fn run(config: Config) -> Result<()> {
 
     let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
     let hud = Hud::new(mtm, 1.0);
-    let tag = Hud::new(mtm, MINI_SCALE);
-    let rule = HudRule::new(config.hud.on_window_switch, config.hud.quiet);
+    let tag = Hud::new(mtm, TAG_SCALE);
+    let when_to_show = WhenToShow::new(config.hud.on_window_switch, config.hud.wait_for_typing);
     // Checked when the file was loaded.
     let settings = config.ime_state(Platform::CURRENT)?;
     PER_WINDOW.set(
@@ -153,9 +158,9 @@ pub fn run(config: Config) -> Result<()> {
             hud,
             tag,
             status_item,
-            rule,
+            when_to_show,
             probe_timer: None,
-            last_onset: None,
+            last_typing_start: TypingStartContext::default(),
             ime_state,
             startup,
         })
@@ -208,10 +213,12 @@ fn act(action: Action) {
             Action::Toggle => state.engine.toggle(),
             Action::Retype { letters, trailing } => {
                 let result = state.engine.retype(letters);
-                match trailing {
+                let result = match trailing {
                     Some((code, flags)) => result.and(ffi::post_key(*code, *flags)),
                     None => result,
-                }
+                };
+                hooks::trailing_posted();
+                result
             }
             Action::Show => Ok(()),
         };
@@ -244,11 +251,11 @@ fn act(action: Action) {
 /// Hands a reading of the state to the HUD rule, and shows "E" in the menu bar icon while the state
 /// is English (unless the language indicator is off). Returns whether the HUD shows.
 fn read_state(state: &mut State, snapshot: Snapshot, reading: Reading) -> bool {
-    let was_english = state.rule.last().map(is_english);
+    let was_english = state.when_to_show.last().map(is_english);
     // macOS tells of no window changes inside an app, so a pending showing belongs to the app.
-    state.rule.focus(ffi::frontmost_pid());
-    let decision = state.rule.read(snapshot, reading);
-    HUD_PENDING.with(|p| p.set(state.rule.pending()));
+    state.when_to_show.focus(ffi::frontmost_pid());
+    let decision = state.when_to_show.read(snapshot, reading);
+    HUD_PENDING.with(|p| p.set(state.when_to_show.pending()));
     let english = is_english(snapshot);
     if state.config.tray.lang_indicator && was_english != Some(english) {
         tray::show_lang(&state.status_item, state.mtm, english);
@@ -321,6 +328,7 @@ fn follow_focus(state: &mut State, snapshot: Snapshot, switched: bool) -> (Snaps
         });
         ime_state.reading(&key, snapshot)
     };
+    ffi::retain_windows(|window| ime_state.holds_window(window));
     let Plan::Apply(target) = plan else {
         let hint = ime_state.hold_hint();
         RESTORE_HINT.with(|h| *h.borrow_mut() = Some(hint));
@@ -331,14 +339,7 @@ fn follow_focus(state: &mut State, snapshot: Snapshot, switched: bool) -> (Snaps
     ime_state.restored(after);
     let hint = ime_state.hold_hint();
     RESTORE_HINT.with(|h| *h.borrow_mut() = Some(hint));
-    let error = match applied {
-        Err(e) => Some(format!("cannot restore {target:?} in {}: {e:#}", key.exe)),
-        Ok(()) if !target.holds(after) => Some(format!(
-            "restored {target:?} in {} but the state is {after:?}",
-            key.exe
-        )),
-        Ok(()) => None,
-    };
+    let error = restore_error(target, &key.exe, applied, after);
     debug::log(|| {
         format!(
             "restore {target:?} exe={} from={snapshot:?} to={after:?} error={error:?}",
@@ -452,10 +453,11 @@ fn spawn_mingkuai_watcher() {
     });
 }
 
-/// Runs on the main thread after a typing key that may show the HUD: a typing onset
-/// (`hud.on_typing_onset`) when `onset`, or a key while a showing waits for one (`hud.quiet`).
-pub fn typed_key(onset: bool) {
-    probe(Reading::Typed { onset });
+/// Runs on the main thread after a typing key that may show the HUD: a typing start
+/// (`hud.on_typing_start`) when `typing_start`, or a key while a showing waits for one
+/// (`hud.wait_for_typing`).
+pub fn typed_key(typing_start: bool) {
+    probe(Reading::Typed { typing_start });
 }
 
 /// Runs on the main thread after the mode of Mingkuai changed. Shows the HUD if Mingkuai is the
@@ -524,17 +526,17 @@ fn focus_changed() {
     }
 }
 
-/// With `hud.position = "adhere"`, turns on the accessibility of the app in front, a moment after
+/// With `hud.position = "caret"`, turns on the accessibility of the app in front, a moment after
 /// it came there, when it is a Chromium, Electron or Firefox app, which builds its tree only on
 /// demand, so that the caret is there by the time the HUD shows.
 fn wake_accessibility() {
-    let adhere = STATE.with(|s| {
+    let tag_on = STATE.with(|s| {
         s.try_borrow().ok().and_then(|s| {
             s.as_ref()
-                .map(|s| s.config.hud.position != HudPosition::Default)
+                .map(|s| s.config.hud.position != HudPosition::Box)
         })
     });
-    if adhere != Some(true) {
+    if tag_on != Some(true) {
         return;
     }
     let Some(app) = ffi::frontmost_lazy_accessibility() else {
@@ -578,23 +580,6 @@ fn observe_changes() {
     ffi::on_app_activation(focus_changed);
 }
 
-/// `switch telemetry` wrote the switch file and sent `SIGUSR1`: applies the file and records the
-/// switch in the lock file, where the command reads it back.
-fn telemetry_signal() {
-    let on = telemetry::file::enabled();
-    let idle_secs = STATE.with(|s| {
-        s.try_borrow()
-            .ok()
-            .and_then(|s| s.as_ref().map(|state| state.config.reminder.idle_secs))
-    });
-    let Some(idle_secs) = idle_secs else { return };
-    hooks::set_telemetry(on, idle_secs);
-    debug::log(|| format!("telemetry {}", if on { "on" } else { "off" }));
-    if let Err(e) = record_instance(on) {
-        eprintln!("imetap: {e:#}");
-    }
-}
-
 /// `daemon reload` sent `SIGHUP`: checks the configuration file, starts a copy of this process to
 /// take over, and quits. With an invalid file it keeps running, which the command sees.
 fn reload_signal() {
@@ -615,29 +600,19 @@ fn reload_signal() {
     }
 }
 
-/// Appends the line of a telemetry event. An onset gets the context read now, and an error the
-/// context of its onset.
+/// Appends the line of a telemetry event. A typing start gets the context read now, and an error
+/// the context of its typing start.
 pub fn log_telemetry(event: Event) {
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else {
             return;
         };
         let Some(state) = s.as_mut() else { return };
-        let read = |state: &State| Context {
+        let engine = &state.engine;
+        let context = state.last_typing_start.of(&event, || Context {
             exe: ffi::frontmost_exe(),
-            snapshot: state.engine.snapshot(),
-        };
-        let context = match &event {
-            Event::Onset(onset) => {
-                let context = read(state);
-                state.last_onset = Some((onset.id, context.clone()));
-                context
-            }
-            Event::Error(error) => match state.last_onset.take() {
-                Some((id, context)) if id == error.onset.id => context,
-                _ => read(state),
-            },
-        };
+            snapshot: engine.snapshot(),
+        });
         if let Err(e) = telemetry::file::append(&telemetry::line(&event, &context)) {
             eprintln!("imetap: {e:#}");
         }
@@ -659,7 +634,12 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         a.set(a.get() + 1);
         a.get()
     });
-    if state.config.hud.position == HudPosition::Default {
+    // Its retries end too, so that only one chain of them runs.
+    CARET_RETRY.set(None);
+    if let Some(timer) = CARET_TIMER.take() {
+        timer.cancel();
+    }
+    if state.config.hud.position == HudPosition::Box {
         present(state, snapshot, None);
         return;
     }
@@ -691,7 +671,7 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         locate_off_main(snapshot, ask, ffi::frontmost_pid(), mingkuai, wezterm);
     } else if woke {
         CARET_RETRY.set(Some((snapshot, ask, ffi::frontmost_pid(), 1)));
-        ffi::schedule_once(CARET_RETRY_SECS, retry_caret);
+        CARET_TIMER.set(Some(ffi::schedule(CARET_RETRY_SECS, retry_caret)));
     } else {
         present(state, snapshot, origin);
     }
@@ -719,7 +699,7 @@ fn retry_caret() {
         let moved = ffi::frontmost_pid() != pid;
         if origin.is_none() && !moved && tries < CARET_RETRIES {
             CARET_RETRY.set(Some((snapshot, ask, pid, tries + 1)));
-            ffi::schedule_once(CARET_RETRY_SECS, retry_caret);
+            CARET_TIMER.set(Some(ffi::schedule(CARET_RETRY_SECS, retry_caret)));
         } else {
             present(state, snapshot, origin);
         }
@@ -777,7 +757,8 @@ fn locate_off_main(
         });
         let reported = (cursor.is_none() && mingkuai)
             .then(|| {
-                mingkuai::caret()
+                mingkuai::SERVER
+                    .caret()
                     .inspect_err(|e| errors.push(format!("mingkuai: {e:#}")))
                     .ok()
                     .flatten()

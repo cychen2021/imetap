@@ -8,7 +8,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
 use crate::config::edit;
 use crate::config::{self, Config};
@@ -114,18 +114,6 @@ enum SwitchAction {
     Im { ime: String },
     /// Toggle Chinese/English in the current input method.
     Lang,
-    /// Turn the mode-error telemetry on or off, or show whether it is on. It is kept across restarts.
-    Telemetry {
-        #[arg(value_enum)]
-        action: TelemetryAction,
-    },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum TelemetryAction {
-    On,
-    Off,
-    Status,
 }
 
 #[derive(Subcommand)]
@@ -227,11 +215,10 @@ pub fn main() -> Result<()> {
                 platform::engine().set(ime)
             }
             SwitchAction::Lang => platform::engine().toggle(),
-            SwitchAction::Telemetry { action } => switch_telemetry(action),
         },
         Command::Status { verbose } => {
             println!(
-                "process: {}",
+                "process:   {}",
                 if platform::is_running() {
                     "running"
                 } else {
@@ -239,19 +226,19 @@ pub fn main() -> Result<()> {
                 }
             );
             println!(
-                "login:   {}",
+                "login:     {}",
                 if platform::autostart_enabled() {
                     "starts at login"
                 } else {
                     "does not start at login"
                 }
             );
-            println!("debug:   {}", debug_state());
+            println!("debug:     {}", debug_state());
             println!("telemetry: {}", telemetry_state());
             let engine = platform::engine();
-            println!("input:   {}", engine.snapshot());
+            println!("input:     {}", engine.snapshot());
             if verbose {
-                println!("         {}", engine.describe());
+                println!("           {}", engine.describe());
             }
             Ok(())
         }
@@ -290,21 +277,21 @@ pub fn main() -> Result<()> {
             } else {
                 " (does not exist, `imetap init` writes it)"
             };
-            println!("config:  {}{state}", path.display());
+            println!("config:    {}{state}", path.display());
             let log = debug::log_path().display().to_string();
             match platform::running_debug_log() {
-                Some(true) => println!("log:     {log}"),
-                _ => println!("log:     {log} (debug logging is not on: {HOW_TO_LOG})"),
+                Some(true) => println!("log:       {log}"),
+                _ => println!("log:       {log} (debug logging is not on: {HOW_TO_LOG})"),
             }
             match telemetry::file::log_path() {
                 Some(path) if telemetry_on() => println!("telemetry: {}", path.display()),
                 Some(path) => println!(
-                    "telemetry: {} (telemetry is off: `imetap switch telemetry on`)",
+                    "telemetry: {} (telemetry is off: `imetap config set telemetry.enabled true`)",
                     path.display()
                 ),
                 None => println!("telemetry: (no data directory on this system)"),
             }
-            println!("daemon:  {}", daemon_exe()?.display());
+            println!("daemon:    {}", daemon_exe()?.display());
             Ok(())
         }
         Command::Init => {
@@ -338,49 +325,23 @@ fn debug_state() -> String {
     }
 }
 
-/// Whether telemetry is on: as the running instance says, or else as the switch file says.
+/// Whether the config file turns telemetry on. A running imetapd has read the same file, since
+/// `config set` reloads it. A broken file counts as off.
 fn telemetry_on() -> bool {
-    platform::running_telemetry(None).unwrap_or_else(telemetry::file::enabled)
+    config::config_path()
+        .and_then(|path| Config::load(&path).ok())
+        .is_some_and(|config| config.telemetry.enabled)
 }
 
-/// The telemetry switch, as a line for `status`.
+/// Telemetry, as a line for `status`.
 fn telemetry_state() -> String {
-    let log = telemetry::file::log_path().map_or_else(String::new, |p| p.display().to_string());
-    match platform::running_telemetry(None) {
-        Some(true) => format!("on, logging to {log}"),
-        Some(false) => "off".to_string(),
-        None if telemetry::file::enabled() => "on when imetapd runs".to_string(),
-        None => "off".to_string(),
-    }
-}
-
-/// `switch telemetry`: writes the switch file, which keeps it across restarts, and tells the
-/// running instance.
-fn switch_telemetry(action: TelemetryAction) -> Result<()> {
-    let on = match action {
-        TelemetryAction::On => true,
-        TelemetryAction::Off => false,
-        TelemetryAction::Status => {
-            println!("{}", telemetry_state());
-            return Ok(());
+    match telemetry::file::log_path() {
+        Some(path) if telemetry_on() && platform::is_running() => {
+            format!("on, logging to {}", path.display())
         }
-    };
-    if !platform::TELEMETRY_SUPPORTED {
-        bail!("telemetry is not supported on this platform yet");
+        _ if telemetry_on() => "on when imetapd runs".to_string(),
+        _ => "off".to_string(),
     }
-    telemetry::file::set_enabled(on)?;
-    let word = if on { "on" } else { "off" };
-    match platform::running_telemetry(Some(on)) {
-        Some(now) if now == on => println!("{}", telemetry_state()),
-        Some(_) => println!(
-            "telemetry {word} from the next start of imetapd: the running one did not take it (an older version?)"
-        ),
-        None if platform::is_running() => {
-            println!("telemetry {word}, but imetapd did not answer: it applies at its next start")
-        }
-        None => println!("telemetry {word}, from the next start of imetapd"),
-    }
-    Ok(())
 }
 
 /// Opens the config file (written first if missing) in `$EDITOR`, or with `--gui` in the default
@@ -466,16 +427,16 @@ fn reload() -> Result<()> {
                 "imetapd did not reload: it may read another configuration file than this command, which is invalid (run `imetap daemon run` in its environment to see the error)"
             );
         }
-        // An older imetapd quits on the request without starting a copy of itself.
-    } else {
-        platform::stop()?;
-        // Wait for the old instance to release its single-instance lock.
-        for _ in 0..50 {
-            if !platform::is_running() {
-                break;
-            }
-            sleep(Duration::from_millis(100));
+        bail!("imetapd quit and did not start again: `imetap daemon start` starts it");
+    }
+    // It went away, or did not answer the request.
+    platform::stop()?;
+    // Wait for the old instance to release its single-instance lock.
+    for _ in 0..50 {
+        if !platform::is_running() {
+            break;
         }
+        sleep(Duration::from_millis(100));
     }
     platform::start(debug)?;
     println!("imetapd reloaded the configuration");
@@ -489,19 +450,12 @@ mod platform {
 
     use anyhow::{Context, Result};
 
-    use crate::daemon_path::daemon_exe;
+    use crate::daemon_path::{CREATE_NO_WINDOW, DETACHED_PROCESS, daemon_exe};
     use crate::state::Ime;
     use crate::win::{Engine, autostart, ime, init_com};
     pub use crate::win::{
-        is_running, open, request_reload, run, running_debug_log, running_pid, running_telemetry,
-        stop, wait_for_exit,
+        is_running, open, request_reload, run, running_debug_log, running_pid, stop, wait_for_exit,
     };
-
-    /// Whether `switch telemetry` works here.
-    pub const TELEMETRY_SUPPORTED: bool = true;
-
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     /// The supported input methods that the system offers.
     pub fn available_imes() -> Vec<Ime> {
@@ -549,12 +503,8 @@ mod platform {
 mod platform {
     pub use crate::mac::{
         Engine, autostart_enabled, available_imes, is_running, open, request_reload, run,
-        running_debug_log, running_pid, running_telemetry, set_autostart, start, stop,
-        wait_for_exit,
+        running_debug_log, running_pid, set_autostart, start, stop, wait_for_exit,
     };
-
-    /// Whether `switch telemetry` works here.
-    pub const TELEMETRY_SUPPORTED: bool = true;
 
     pub fn engine() -> Engine {
         Engine::new()
@@ -564,6 +514,7 @@ mod platform {
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use std::path::Path;
+    use std::time::Duration;
 
     use anyhow::{Result, bail};
 
@@ -596,11 +547,7 @@ mod platform {
     pub fn request_reload() -> Result<bool> {
         Ok(false)
     }
-    pub fn wait_for_exit(_: u32, _: std::time::Duration) {}
-    pub const TELEMETRY_SUPPORTED: bool = false;
-    pub fn running_telemetry(_: Option<bool>) -> Option<bool> {
-        None
-    }
+    pub fn wait_for_exit(_: u32, _: Duration) {}
     pub fn available_imes() -> Vec<Ime> {
         vec![Ime::Us, Ime::Pinyin, Ime::Doubao, Ime::Shuangpin]
     }

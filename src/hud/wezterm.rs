@@ -1,4 +1,4 @@
-//! The text cursor of WezTerm, for the tag of `hud.position = "adhere"` (`hud.wezterm_caret`).
+//! The text cursor of WezTerm, for the tag of `hud.position = "caret"` (`hud.wezterm_caret`).
 //!
 //! WezTerm exposes its cursor to no caret source of the system, so imetap asks WezTerm itself:
 //! `wezterm cli list` gives each pane's size and cursor cell, and `wezterm cli list-clients` the
@@ -10,13 +10,14 @@
 //! The CLI talks to the GUI process over `~/.local/share/wezterm/gui-sock-<pid>`, and runs with
 //! `--no-auto-start`, since without a GUI it would start a mux server of its own.
 
+use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
 use crate::hud::ScreenRect;
@@ -139,14 +140,18 @@ pub fn query(gui: &Path, pid: u32) -> Result<Cursor> {
     });
     let socket = socket(pid)?;
     let list = spawn(&cli, &socket, "list")?;
-    let clients = spawn(&cli, &socket, "list-clients")?;
-    let (list, clients) = (finish(list)?, finish(clients)?);
-    cursor(&list, &clients, pid)
+    let clients = spawn(&cli, &socket, "list-clients");
+    // Both are waited for before a failure returns, so that no child stays a zombie, and they
+    // share one deadline.
+    let deadline = Instant::now() + TIMEOUT;
+    let list = finish(list, deadline);
+    let clients = clients.and_then(|child| finish(child, deadline));
+    cursor(&list?, &clients?, pid)
 }
 
 /// The socket of the GUI process `pid`.
 fn socket(pid: u32) -> Result<PathBuf> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+    let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .context("no home directory")?;
     Ok(PathBuf::from(home)
         .join(".local/share/wezterm")
@@ -163,24 +168,23 @@ fn spawn(cli: &Path, socket: &Path, command: &str) -> Result<Child> {
         .stderr(Stdio::null());
     #[cfg(windows)]
     {
+        use crate::daemon_path::CREATE_NO_WINDOW;
         use std::os::windows::process::CommandExt;
-        /// `CREATE_NO_WINDOW`: imetapd has no console, so a console program would open one.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // imetapd has no console, so a console program would open one.
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd.spawn()
         .with_context(|| format!("cannot run {}", cli.display()))
 }
 
-/// The output of `child`, which is killed when it takes longer than [`TIMEOUT`].
-fn finish(mut child: Child) -> Result<String> {
+/// The output of `child`, which is killed when it still runs at `deadline`.
+fn finish(mut child: Child, deadline: Instant) -> Result<String> {
     let mut stdout = child.stdout.take().context("no stdout")?;
     // A thread reads, so that a long output cannot fill the pipe and stall the child.
     let reader = thread::spawn(move || {
         let mut out = String::new();
         stdout.read_to_string(&mut out).map(|_| out)
     });
-    let deadline = Instant::now() + TIMEOUT;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -194,7 +198,7 @@ fn finish(mut child: Child) -> Result<String> {
     };
     let out = reader
         .join()
-        .map_err(|_| anyhow::anyhow!("the reader of `wezterm cli` panicked"))??;
+        .map_err(|_| anyhow!("the reader of `wezterm cli` panicked"))??;
     if !status.success() {
         bail!("`wezterm cli` failed with {status}");
     }

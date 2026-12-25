@@ -7,10 +7,10 @@
 //! allocates, and it is pure, so it is tested without the OS.
 //!
 //! A break ends the run. Most breaks clear it: any key that is not a letter, Backspace or Ctrl, a
-//! letter with Ctrl held, a click, a focus change and the toggle itself. Two breaks poison it
-//! instead, until the next clearing break: a pause longer than the set pause ([`DEFAULT_PAUSE_MS`] unless changed) and a letter beyond
-//! [`MAX_LETTERS`]. After them, the composition may hold more letters than the run, so cancelling
-//! it and replaying the run would lose some. A poisoned run gives nothing to retype.
+//! letter with Ctrl held, a click, a focus change and the toggle itself. Two breaks leave it
+//! incomplete instead, until the next clearing break: a pause longer than the set pause
+//! ([`DEFAULT_PAUSE_MS`] unless changed) and a letter beyond [`MAX_LETTERS`]. After them, the composition may hold more letters than the run, so cancelling
+//! it and replaying the run would lose some. An incomplete run gives nothing to retype.
 //!
 //! The letters are private data. They never leave memory, are never logged (log the length only)
 //! and are zeroed when dropped or cleared, as far as safe code can.
@@ -22,7 +22,7 @@ use super::tap::Tap;
 
 /// The longest run that is retyped.
 pub const MAX_LETTERS: usize = 32;
-/// The default for a pause between two keys of a run that poisons it, in milliseconds.
+/// The default for a pause between two keys of a run that makes it incomplete, in milliseconds.
 pub const DEFAULT_PAUSE_MS: u64 = 500;
 
 /// One letter key, as the platform code needs it to replay it.
@@ -50,7 +50,7 @@ pub enum Typed {
         down: bool,
     },
     /// Anything else.
-    Break,
+    Other,
 }
 
 /// A run of letters handed over for retyping. Zeroed when dropped.
@@ -105,13 +105,13 @@ impl Drop for Letters {
 #[derive(Debug)]
 pub struct Retype {
     run: Letters,
-    poisoned: bool,
-    /// A pause between two keys of the run longer than this, in milliseconds, poisons it.
+    incomplete: bool,
+    /// A pause between two keys of the run longer than this, in milliseconds, makes it incomplete.
     pause_ms: u64,
     ctrl_down: bool,
     /// Shift, Alt or Win is held, so a letter is a shortcut or a capital.
     modifier_down: bool,
-    /// When the last letter or Backspace of the run was typed.
+    /// When the last letter or Backspace of the run was typed, or Ctrl was pressed after it.
     last_at: u64,
     /// The run taken by the second tap of a double tap, kept until the toggle.
     taken: Option<Letters>,
@@ -121,7 +121,7 @@ impl Default for Retype {
     fn default() -> Self {
         Self {
             run: Letters::default(),
-            poisoned: false,
+            incomplete: false,
             pause_ms: DEFAULT_PAUSE_MS,
             ctrl_down: false,
             modifier_down: false,
@@ -132,7 +132,7 @@ impl Default for Retype {
 }
 
 impl Retype {
-    /// Sets the pause that poisons a run, in milliseconds.
+    /// Sets the pause that makes a run incomplete, in milliseconds.
     pub fn set_pause_ms(&mut self, ms: u64) {
         self.pause_ms = ms;
     }
@@ -141,24 +141,32 @@ impl Retype {
     /// event, so that a key that resolves a pending double tap starts the next run.
     pub fn key(&mut self, typed: Typed, now: u64) {
         match typed {
-            Typed::Ctrl { down } => self.ctrl_down = down,
+            Typed::Ctrl { down } => {
+                // A press of Ctrl counts as a key of the run, so that the time the double tap
+                // itself takes is not one pause. Auto-repeats of a held Ctrl do not count.
+                if down && !self.ctrl_down {
+                    self.check_pause(now);
+                    self.last_at = now;
+                }
+                self.ctrl_down = down;
+            }
             Typed::Modifier { down } => {
                 self.modifier_down = down;
                 if down {
                     self.end_run();
                 }
             }
-            Typed::Break => self.end_run(),
+            Typed::Other => self.end_run(),
             Typed::Letter(_) | Typed::Backspace if self.ctrl_down || self.modifier_down => {
                 self.end_run()
             }
             Typed::Letter(letter) => {
                 self.check_pause(now);
-                if self.poisoned {
+                if self.incomplete {
                     return;
                 }
                 if self.run.len == MAX_LETTERS {
-                    self.poison();
+                    self.mark_incomplete();
                     return;
                 }
                 self.run.letters[self.run.len] = letter;
@@ -183,7 +191,7 @@ impl Retype {
 
     fn end_run(&mut self) {
         self.run.wipe();
-        self.poisoned = false;
+        self.incomplete = false;
     }
 
     /// Feeds what the tap detector reported for an event at `now`. The second tap of a double tap
@@ -213,22 +221,22 @@ impl Retype {
     }
 
     /// A line for the debug log about the run at `now`: its length, the time since its last key,
-    /// the set pause and whether it is poisoned. Never the letters.
+    /// the set pause and whether it is incomplete. Never the letters.
     pub fn describe(&self, now: u64) -> String {
         format!(
-            "len={} since_last_ms={} pause_ms={} poisoned={} taken={:?}",
+            "len={} since_last_ms={} pause_ms={} incomplete={} taken={:?}",
             self.run.len,
             now.saturating_sub(self.last_at),
             self.pause_ms,
-            self.poisoned,
+            self.incomplete,
             self.taken.as_ref().map(Letters::len),
         )
     }
 
-    /// Takes the run and starts a new one. Empty when it is poisoned or stale.
+    /// Takes the run and starts a new one. Empty when it is incomplete or stale.
     fn take(&mut self, now: u64) -> Letters {
         self.check_pause(now);
-        let run = if self.poisoned {
+        let run = if self.incomplete {
             Letters::default()
         } else {
             mem::take(&mut self.run)
@@ -239,13 +247,13 @@ impl Retype {
 
     fn check_pause(&mut self, now: u64) {
         if self.run.len > 0 && now.saturating_sub(self.last_at) > self.pause_ms {
-            self.poison();
+            self.mark_incomplete();
         }
     }
 
-    fn poison(&mut self) {
+    fn mark_incomplete(&mut self) {
         self.run.wipe();
-        self.poisoned = true;
+        self.incomplete = true;
     }
 }
 
@@ -308,7 +316,7 @@ mod tests {
     fn breaks_clear_the_run() {
         let mut r = Retype::default();
         typed(&mut r, "NI", 0);
-        r.key(Typed::Break, 200);
+        r.key(Typed::Other, 200);
         typed(&mut r, "HAO", 300);
         assert_eq!(double_tap(&mut r, 700), "HAO");
 
@@ -336,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_poisons_the_run_until_a_clearing_break() {
+    fn a_pause_leaves_the_run_incomplete_until_a_clearing_break() {
         let mut r = Retype::default();
         typed(&mut r, "NI", 0);
         typed(&mut r, "HAO", 100 + DEFAULT_PAUSE_MS + 1);
@@ -344,7 +352,7 @@ mod tests {
 
         typed(&mut r, "NI", 5000);
         typed(&mut r, "HAO", 5100 + DEFAULT_PAUSE_MS + 1);
-        r.key(Typed::Break, 9000);
+        r.key(Typed::Other, 9000);
         typed(&mut r, "MA", 9100);
         assert_eq!(double_tap(&mut r, 9400), "MA");
     }
@@ -354,6 +362,14 @@ mod tests {
         let mut r = Retype::default();
         typed(&mut r, "NIHAO", 0);
         assert_eq!(double_tap(&mut r, 400 + DEFAULT_PAUSE_MS + 1), "");
+
+        // A slow double tap takes over the pause in all, but not between two of its keys.
+        typed(&mut r, "NIHAO", 2000);
+        r.key(Typed::Ctrl { down: true }, 2800);
+        r.key(Typed::Ctrl { down: false }, 2900);
+        r.key(Typed::Ctrl { down: true }, 3200);
+        r.tap(Tap::Double, 3300);
+        assert_eq!(word(&r.take_for_toggle()), "NIHAO");
     }
 
     #[test]
@@ -367,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn overflow_poisons_the_run() {
+    fn overflow_leaves_the_run_incomplete() {
         let mut r = Retype::default();
         let long: String = "A".repeat(MAX_LETTERS);
         typed(&mut r, &long, 0);

@@ -14,30 +14,24 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT,
-    MSLLHOOKSTRUCT, PostMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    MSLLHOOKSTRUCT, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
     WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
 };
 
 use super::app::{
-    TIMER_HOLD, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY, WM_TRIPLE_TAP,
-    WM_TYPED,
+    WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY, WM_TRIPLE_TAP, WM_TYPED,
 };
+use super::hold;
 use crate::config::Config;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::ime_state::{HoldHint, Platform};
-use crate::input::hold::{HeldKey, KeyHold, Reason};
-use crate::input::onset::{HudOnset, Press};
+use crate::input::hold::HeldKey;
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
+use crate::input::typing_start::{HudTypingStart, Press};
 use crate::telemetry::{self, Telemetry};
 
-/// The longest keys are held back. A retype reads the focus and the mode first, so it takes longer
-/// than a plain toggle.
-pub(super) const HOLD_TIMEOUT_MS: u32 = 1500;
-/// The longest keys are held back for a restore of the input state, which may wait for the
-/// modifiers to be released and for Microsoft Pinyin to show its mode.
-const RESTORE_HOLD_TIMEOUT_MS: u32 = 2500;
 /// Shift, Ctrl, Alt and Win, either side.
 const HELD_MODIFIER_VKS: [i32; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C];
 
@@ -69,19 +63,14 @@ thread_local! {
     /// The main window, as an integer handle.
     pub static MAIN: Cell<isize> = const { Cell::new(0) };
     pub static TAP_ENABLED: Cell<bool> = const { Cell::new(false) };
-    /// Keys typed while a double tap or a restore of the input state is applied.
-    pub static HOLD: RefCell<KeyHold> = RefCell::new(KeyHold::default());
-    /// The foreground window whose restore holds the keys, 0 for none.
-    pub static RESTORE_HOLD_WINDOW: Cell<isize> = const { Cell::new(0) };
     /// The next debounced read is for a window where a restore may follow, so it comes sooner.
     pub static FAST_READ: Cell<bool> = const { Cell::new(false) };
-    pub static HOLD_ENABLED: Cell<bool> = const { Cell::new(false) };
     /// The letters typed since the last break, which a double tap retypes. Never logged.
     pub static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
     pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
-    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`).
-    static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
-    /// A passive showing waits for the next typing key (`hud.quiet`). The window sets it after
+    /// `None` unless the HUD shows on typing starts (`hud.on_typing_start`).
+    static HUD_TYPING_START: RefCell<Option<HudTypingStart>> = const { RefCell::new(None) };
+    /// A passive showing waits for the next typing key (`hud.wait_for_typing`). The window sets it after
     /// each reading.
     pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
     /// `None` when telemetry is off.
@@ -119,17 +108,16 @@ impl Hooks {
             // The reminder sees input through them, and while the focus is not in a text field, a key
             // press or click asks for a new text field check.
             let wait_for_text = config.hud.wait_for_text_field && config.hud.on_window_switch;
-            // Telemetry needs them too. Turned on while running, when nothing else installed them,
-            // it sees input only from the next start.
-            let telemetry = telemetry::file::enabled();
-            let onset = config.hud.enabled && config.hud.on_typing_onset;
-            if onset {
+            // Telemetry needs them too.
+            let telemetry = config.telemetry.enabled;
+            let typing_start = config.hud.enabled && config.hud.on_typing_start;
+            if typing_start {
                 let now = GetTickCount() as u64;
-                HUD_ONSET.with(|o| {
-                    *o.borrow_mut() = Some(HudOnset::new(config.hud.typing_pause_secs, now));
+                HUD_TYPING_START.with(|o| {
+                    *o.borrow_mut() = Some(HudTypingStart::new(config.hud.typing_pause_secs, now));
                 });
             }
-            let quiet = config.hud.enabled && config.hud.quiet;
+            let waits = config.hud.enabled && config.hud.wait_for_typing;
             // Keys typed during a restore of the input state are held.
             let restores = config
                 .ime_state(Platform::CURRENT)
@@ -139,16 +127,15 @@ impl Hooks {
                 || config.reminder.enabled
                 || wait_for_text
                 || telemetry
-                || onset
-                || quiet
+                || typing_start
+                || waits
             {
                 keyboard =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance), 0).ok();
                 mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(instance), 0).ok();
             }
             let mut watched = vec![EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_IME_CHANGE];
-            // A focus change ends the run of letters to retype, and is a break for telemetry,
-            // which can be turned on while running.
+            // A focus change ends the run of letters to retype, and is a break for telemetry.
             if config.hud.wait_for_text_field || config.tap.enabled || telemetry {
                 watched.push(EVENT_OBJECT_FOCUS);
             }
@@ -212,11 +199,11 @@ fn typed(vk: u32, scan: u32, message: u32) -> Option<Typed> {
         WM_KEYDOWN | WM_SYSKEYDOWN if modifier => Some(Typed::Modifier { down: true }),
         WM_KEYUP | WM_SYSKEYUP if modifier => Some(Typed::Modifier { down: false }),
         // With Alt held, a key comes as WM_SYSKEYDOWN.
-        WM_SYSKEYDOWN => Some(Typed::Break),
+        WM_SYSKEYDOWN => Some(Typed::Other),
         WM_KEYDOWN => Some(match vk {
             0x41..=0x5A => Typed::Letter(Letter { vk, scan }),
             VK_BACK => Typed::Backspace,
-            _ => Typed::Break,
+            _ => Typed::Other,
         }),
         _ => None,
     }
@@ -250,23 +237,23 @@ fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
     }
 }
 
-/// Feeds the typing onsets of the HUD, when they are on. Returns true for an onset that shows the
-/// HUD.
-fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
-    HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update))
+/// Feeds the typing starts of the HUD, when they are on. Returns true for a typing start that shows
+/// the HUD.
+fn hud_typing_start(update: impl FnOnce(&mut HudTypingStart) -> bool) -> bool {
+    HUD_TYPING_START.with(|o| o.borrow_mut().as_mut().is_some_and(update))
 }
 
-/// Handles a key press for the HUD: a typing onset (`hud.on_typing_onset`), or a typing key while
-/// a showing waits for one (`hud.quiet`), asks the window to read the state, once for both.
+/// Handles a key press for the HUD: a typing start (`hud.on_typing_start`), or a typing key while
+/// a showing waits for one (`hud.wait_for_typing`), asks the window to read the state, once for both.
 fn hud_key(vk: u32, now: u64) {
     let pending = HUD_PENDING.with(Cell::get);
-    if !pending && HUD_ONSET.with(|o| o.borrow().is_none()) {
+    if !pending && HUD_TYPING_START.with(|o| o.borrow().is_none()) {
         return;
     }
     let press = hud_press(vk);
-    let onset = hud_onset(|o| o.key(press, now));
+    let typing_start = hud_typing_start(|o| o.key(press, now));
     let typed = press == Press::Typing && pending;
-    if onset || typed {
+    if typing_start || typed {
         // Further keys need not ask until the window has read the state.
         HUD_PENDING.with(|p| p.set(false));
         let hwnd = MAIN.with(Cell::get);
@@ -275,7 +262,7 @@ fn hud_key(vk: u32, now: u64) {
             PostMessageW(
                 Some(HWND(hwnd as *mut _)),
                 WM_TYPED,
-                WPARAM(onset as usize),
+                WPARAM(typing_start as usize),
                 LPARAM(0),
             )
             .ok()
@@ -283,7 +270,7 @@ fn hud_key(vk: u32, now: u64) {
     }
 }
 
-/// Sorts a key press for the typing onsets of the HUD. A key that types a character is typing,
+/// Sorts a key press for the typing starts of the HUD. A key that types a character is typing,
 /// unless Ctrl, Alt or Win makes it a shortcut.
 fn hud_press(vk: u32) -> Press {
     let printable = matches!(
@@ -326,11 +313,6 @@ pub fn set_telemetry(on: bool, idle_secs: u64) {
     TELEMETRY.with(|t| *t.borrow_mut() = on.then(|| Telemetry::new(idle_secs, now)));
 }
 
-/// Whether telemetry is on.
-pub fn telemetry_enabled() -> bool {
-    TELEMETRY.with(|t| t.borrow().is_some())
-}
-
 /// Feeds the double tap that is toggling now, and whether it retypes letters.
 pub fn telemetry_double_tap(retyped: bool) {
     let at = LAST_TAP_AT.with(Cell::get);
@@ -342,24 +324,15 @@ fn post_tap(tap: Tap) {
     match tap {
         Tap::None => {}
         Tap::Pending => {
-            begin_hold();
+            hold::begin_tap();
             post_main(WM_TAP_PENDING);
         }
         Tap::Double => {
-            begin_hold();
+            hold::begin_tap();
             post_main(WM_TAP);
         }
         Tap::Triple => post_main(WM_TRIPLE_TAP),
     }
-}
-
-/// Starts holding back keys until the double tap has taken effect.
-fn begin_hold() {
-    if !HOLD_ENABLED.with(Cell::get) {
-        return;
-    }
-    HOLD.with(|h| h.borrow_mut().begin(Reason::Tap));
-    arm_hold_timer(HOLD_TIMEOUT_MS);
 }
 
 /// Starts holding back keys when focus comes to a window where the input state may be restored,
@@ -367,8 +340,7 @@ fn begin_hold() {
 /// shortcut in progress, such as Alt+Tab, go through.
 fn begin_restore_hold(window: isize) {
     // Focus moved on before the last window was read. Its keys now wait for this one.
-    if RESTORE_HOLD_WINDOW.with(Cell::get) != 0 {
-        RESTORE_HOLD_WINDOW.with(|w| w.set(window));
+    if hold::focus_moved(window) {
         FAST_READ.with(|f| f.set(true));
         return;
     }
@@ -391,16 +363,7 @@ fn begin_restore_hold(window: isize) {
     {
         return;
     }
-    HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
-    RESTORE_HOLD_WINDOW.with(|w| w.set(window));
-    arm_hold_timer(RESTORE_HOLD_TIMEOUT_MS);
-}
-
-/// (Re)arms the timer that ends a hold that was never drained.
-fn arm_hold_timer(ms: u32) {
-    let hwnd = MAIN.with(Cell::get);
-    // SAFETY: arms a timer of the main window, from its own thread.
-    unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_HOLD, ms, None) };
+    hold::begin_restore(window);
 }
 
 fn post_main(message: u32) {
@@ -459,13 +422,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             // A key typed while a double tap or a restore is being applied waits for it. This runs
             // before `post_tap`, so the Ctrl release that completes the double tap itself goes
             // through.
-            let held = HOLD.with(|h| {
-                h.borrow_mut().capture(HeldKey {
-                    vk: info.vkCode,
-                    scan: info.scanCode,
-                    extended: info.flags.0 & LLKHF_EXTENDED != 0,
-                    up: matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP),
-                })
+            let held = hold::capture(HeldKey {
+                vk: info.vkCode,
+                scan: info.scanCode,
+                extended: info.flags.0 & LLKHF_EXTENDED != 0,
+                up: matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP),
             });
             post_tap(tap);
             if held {
@@ -487,7 +448,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 t.mouse(info.time as u64);
                 None
             });
-            hud_onset(|o| {
+            hud_typing_start(|o| {
                 o.mouse(info.time as u64);
                 false
             });
@@ -512,7 +473,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 t.click(info.time as u64);
                 None
             });
-            hud_onset(|o| {
+            hud_typing_start(|o| {
                 o.click(info.time as u64);
                 false
             });
