@@ -89,6 +89,9 @@ unsafe extern "C" {
     fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> bool;
     fn CFNumberGetValue(number: CFTypeRef, kind: CFIndex, value: *mut c_void) -> bool;
     fn CFArrayGetCount(array: CFArrayRef) -> CFIndex;
+    fn CFGetTypeID(cf: CFTypeRef) -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFArrayGetTypeID() -> usize;
     fn CFArrayGetValueAtIndex(array: CFArrayRef, index: CFIndex) -> CFTypeRef;
     fn CFStringGetCString(
         s: CFStringRef,
@@ -631,6 +634,10 @@ fn is_text_field(element: &Owned) -> bool {
 /// A number attribute of `element`.
 fn ax_count(element: &Owned, name: &CStr) -> Option<CFIndex> {
     let value = ax_attribute(element.0, name)?;
+    // SAFETY: asks the types of a live value and of numbers. An app may answer with another type.
+    if unsafe { CFGetTypeID(value.0) != CFNumberGetTypeID() } {
+        return None;
+    }
     let mut number: CFIndex = 0;
     // SAFETY: reads a CFNumber into a local of the matching size.
     let ok = unsafe {
@@ -680,6 +687,10 @@ fn ax_children(element: CFTypeRef) -> Vec<Owned> {
     let Some(children) = ax_attribute(element, c"AXChildren") else {
         return Vec::new();
     };
+    // SAFETY: asks the types of a live value and of arrays. An app may answer with another type.
+    if unsafe { CFGetTypeID(children.0) != CFArrayGetTypeID() } {
+        return Vec::new();
+    }
     // SAFETY: `children` is a CFArray of AXUIElements, and each one is retained before it is kept,
     // to be released by `Owned`.
     unsafe {
@@ -1234,6 +1245,11 @@ pub fn focused_window(pid: u32) -> u64 {
     let id = unsafe { CFHash(window.0) as u64 }.max(1);
     WINDOWS.with(|w| w.borrow_mut().insert(id, window));
     id
+}
+
+/// Forgets the windows that `focused_window` named and `keep` does not want.
+pub fn retain_windows(keep: impl Fn(u64) -> bool) {
+    WINDOWS.with(|w| w.borrow_mut().retain(|&id, _| keep(id)));
 }
 
 /// Whether the window `focused_window` gave `id` for is still open. A window that does not answer

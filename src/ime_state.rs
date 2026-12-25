@@ -458,6 +458,16 @@ impl ImeState {
         (kind, reused)
     }
 
+    /// Whether `window` has a record, or is the one of the last reading, so the platform still has
+    /// to tell it apart.
+    pub fn holds_window(&self, window: u64) -> bool {
+        self.here.is_some_and(|(_, here)| here == window)
+            || self
+                .records
+                .keys()
+                .any(|slot| matches!(*slot, Slot::Window(_, w) if w == window))
+    }
+
     /// Drops what is kept for processes and windows that are gone. `alive(pid, None)` tells whether
     /// a process still runs, `alive(pid, Some(window))` whether a window of it is still open.
     pub fn prune(&mut self, alive: impl Fn(u32, Option<u64>) -> bool) {

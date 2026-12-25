@@ -79,10 +79,11 @@ pub fn begin_hold() {
 /// keys, in order.
 pub fn take_held() -> (u32, Vec<HeldEvent>) {
     let mut held = held();
-    let pid = mem::take(&mut held.pid);
+    // The app set for a hold that has not started stays set.
     if !held.keys.is_active() {
-        return (pid, Vec::new());
+        return (0, Vec::new());
     }
+    let pid = mem::take(&mut held.pid);
     held.keys.release(Reason::Restore);
     let keys = held.keys.take();
     held.keys.stop();
@@ -117,6 +118,8 @@ thread_local! {
     /// A key (code and flags) that resolved a waiting double tap and was held back, to be posted
     /// after the retype.
     static TRAILING: Cell<Option<(u16, u64)>> = const { Cell::new(None) };
+    /// The key of `TRAILING`, whose repeats and release are swallowed until it has been posted.
+    static SWALLOWED: Cell<Option<u16>> = const { Cell::new(None) };
     /// The Accessibility prompt has been shown, so retries check silently.
     static PROMPTED: Cell<bool> = const { Cell::new(false) };
     /// `None` when telemetry is off. It is fed with the wall clock of `now_ms`, since the clock
@@ -250,6 +253,10 @@ fn on_event(event: &TapEvent) -> bool {
             }
         }
         ffi::KEY_DOWN => {
+            // A repeat of the held-back key would get there before the retyped letters.
+            if SWALLOWED.get() == Some(code as u16) {
+                return false;
+            }
             let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
             let hit = HOTKEYS.with(|h| hotkeys::find(&h.borrow(), code, flags));
             // macOS has no key hold. A key that resolves a waiting double tap would reach the app
@@ -263,6 +270,7 @@ fn on_event(event: &TapEvent) -> bool {
             });
             if held {
                 TRAILING.with(|t| t.set(Some((code as u16, flags))));
+                SWALLOWED.set(Some(code as u16));
             }
             telemetry(|t| t.key(telemetry_key(code, flags), now_ms()));
             hud_key(code, flags);
@@ -280,6 +288,9 @@ fn on_event(event: &TapEvent) -> bool {
             }
         }
         ffi::KEY_UP => {
+            if SWALLOWED.get() == Some(code as u16) {
+                return false;
+            }
             if hold(code, flags, false) {
                 return false;
             }
@@ -447,6 +458,11 @@ pub fn set_telemetry(on: bool, idle_secs: u64) {
 /// Whether telemetry is on in this process.
 fn telemetry_enabled() -> bool {
     TELEMETRY.with(|t| t.borrow().is_some())
+}
+
+/// The key held back for a retype has been posted, so its events pass again.
+pub fn trailing_posted() {
+    SWALLOWED.set(None);
 }
 
 /// The action of a double tap: retype the run of letters it took, or just toggle.

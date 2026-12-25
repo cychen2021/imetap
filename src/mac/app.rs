@@ -79,6 +79,8 @@ thread_local! {
     /// The showing put off for `retry_caret`: its snapshot, its number, the app in front and the
     /// number of tries made.
     static CARET_RETRY: Cell<Option<(Snapshot, u64, u64, u32)>> = const { Cell::new(None) };
+    /// The timer of the next `retry_caret`, cancelled by a new showing.
+    static CARET_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
     /// The app whose accessibility was last woken, and when.
     static WOKEN: Cell<Option<(u64, Instant)>> = const { Cell::new(None) };
     /// The next probe shows the HUD even if nothing changed.
@@ -206,10 +208,12 @@ fn act(action: Action) {
             Action::Toggle => state.engine.toggle(),
             Action::Retype { letters, trailing } => {
                 let result = state.engine.retype(letters);
-                match trailing {
+                let result = match trailing {
                     Some((code, flags)) => result.and(ffi::post_key(*code, *flags)),
                     None => result,
-                }
+                };
+                hooks::trailing_posted();
+                result
             }
             Action::Show => Ok(()),
         };
@@ -319,6 +323,7 @@ fn follow_focus(state: &mut State, snapshot: Snapshot, switched: bool) -> (Snaps
         });
         ime_state.reading(&key, snapshot)
     };
+    ffi::retain_windows(|window| ime_state.holds_window(window));
     let Plan::Apply(target) = plan else {
         let hint = ime_state.hold_hint();
         RESTORE_HINT.with(|h| *h.borrow_mut() = Some(hint));
@@ -640,6 +645,11 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         a.set(a.get() + 1);
         a.get()
     });
+    // Its retries end too, so that only one chain of them runs.
+    CARET_RETRY.set(None);
+    if let Some(timer) = CARET_TIMER.take() {
+        timer.cancel();
+    }
     if state.config.hud.position == HudPosition::Box {
         present(state, snapshot, None);
         return;
@@ -672,7 +682,7 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         locate_off_main(snapshot, ask, ffi::frontmost_pid(), mingkuai, wezterm);
     } else if woke {
         CARET_RETRY.set(Some((snapshot, ask, ffi::frontmost_pid(), 1)));
-        ffi::schedule_once(CARET_RETRY_SECS, retry_caret);
+        CARET_TIMER.set(Some(ffi::schedule(CARET_RETRY_SECS, retry_caret)));
     } else {
         present(state, snapshot, origin);
     }
@@ -700,7 +710,7 @@ fn retry_caret() {
         let moved = ffi::frontmost_pid() != pid;
         if origin.is_none() && !moved && tries < CARET_RETRIES {
             CARET_RETRY.set(Some((snapshot, ask, pid, tries + 1)));
-            ffi::schedule_once(CARET_RETRY_SECS, retry_caret);
+            CARET_TIMER.set(Some(ffi::schedule(CARET_RETRY_SECS, retry_caret)));
         } else {
             present(state, snapshot, origin);
         }
