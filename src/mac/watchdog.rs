@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use super::ffi::{self, EventTap};
 use super::hooks;
 use crate::debug;
+use crate::telemetry;
 
 /// How long the main thread may be busy in one step before the tap goes off.
 const STALL_MS: u64 = 250;
@@ -85,6 +86,9 @@ fn wait_while_sleeping() {
 /// Checks the main thread every `CHECK_EVERY` while its run loop is awake, for the whole program.
 fn watch(tap: EventTap) {
     let mut off_since = 0;
+    // How long the main thread had been busy when the tap went off, the number of held keys, and
+    // whether it was waiting for Accessibility.
+    let mut stall = (0, 0, false);
     loop {
         // With the tap off it checks on, so that it switches the tap on even when the main run
         // loop went back to sleep since the last check.
@@ -102,6 +106,7 @@ fn watch(tap: EventTap) {
             hooks::post_held(pid, &keys);
             tap.disable();
             off_since = now;
+            stall = (busy_ms, keys.len(), ffi::asking_accessibility());
             debug::log(|| {
                 format!(
                     "watchdog: main thread busy for {busy_ms} ms, posted {} held keys, tap off",
@@ -113,6 +118,16 @@ fn watch(tap: EventTap) {
             tap.enable();
             let off_ms = now.saturating_sub(off_since);
             debug::log(|| format!("watchdog: main thread back, tap on after {off_ms} ms"));
+            if telemetry::file::enabled() {
+                let (busy_ms, held, accessibility) = stall;
+                let line = telemetry::stall_line(busy_ms + off_ms, held, accessibility);
+                // On the main thread, which writes all other lines.
+                ffi::run_on_main(move || {
+                    if let Err(e) = telemetry::file::append(&line) {
+                        eprintln!("imetap: {e:#}");
+                    }
+                });
+            }
         }
     }
 }

@@ -289,6 +289,18 @@ fn word(text: &str) -> String {
     }
 }
 
+/// The log line of a time the main thread was stuck and the event tap was off (macOS): how long it
+/// was stuck, how many held keys were posted, and whether it was waiting for Accessibility when
+/// the watchdog noticed.
+pub fn stall_line(busy_ms: u64, held: usize, accessibility: bool) -> String {
+    let during = if accessibility {
+        "accessibility"
+    } else {
+        "other"
+    };
+    format!("stall busy_ms={busy_ms} held={held} during={during}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

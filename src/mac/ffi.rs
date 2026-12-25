@@ -16,6 +16,7 @@ use std::mem;
 use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Result, bail};
@@ -376,8 +377,8 @@ const AX_VALUE_CG_POINT: u32 = 1;
 const AX_VALUE_CG_SIZE: u32 = 2;
 const AX_VALUE_CG_RECT: u32 = 3;
 const AX_VALUE_CF_RANGE: u32 = 4;
-/// How long an app may take to answer an Accessibility request for the caret, in seconds. A hung
-/// app must not stall the main run loop.
+/// How long an app may take to answer an Accessibility request, in seconds. A hung app must not
+/// stall the main run loop.
 const AX_TIMEOUT_SECS: f32 = 0.2;
 /// `kCFNumberCFIndexType`.
 const CF_NUMBER_CF_INDEX: CFIndex = 14;
@@ -426,12 +427,34 @@ impl Drop for Owned {
     }
 }
 
+/// An Accessibility read is waiting for its answer.
+static ASKING_ACCESSIBILITY: AtomicBool = AtomicBool::new(false);
+
+/// Whether an Accessibility read is waiting for its answer, for the watchdog's telemetry.
+pub fn asking_accessibility() -> bool {
+    ASKING_ACCESSIBILITY.load(Ordering::Relaxed)
+}
+
+/// Limits every Accessibility request of this process to `AX_TIMEOUT_SECS`. A timeout set on any
+/// other element than the system-wide one holds for that element alone, not for those it returns.
+pub fn limit_accessibility_waits() {
+    // SAFETY: the system-wide element is ours and released by `Owned`.
+    let system = Owned(unsafe { AXUIElementCreateSystemWide() });
+    if system.0.is_null() {
+        return;
+    }
+    // SAFETY: sets the timeout of this process through a live element.
+    unsafe { AXUIElementSetMessagingTimeout(system.0, AX_TIMEOUT_SECS) };
+}
+
 /// The value of an attribute of an Accessibility element, or `None` when it has none.
 fn ax_attribute(element: CFTypeRef, name: &CStr) -> Option<Owned> {
     let name = Owned(cfstring(name));
     let mut value: CFTypeRef = ptr::null();
     // SAFETY: `element` is a live AXUIElement and `name` a CFString. The value is ours on success.
+    ASKING_ACCESSIBILITY.store(true, Ordering::Relaxed);
     let status = unsafe { AXUIElementCopyAttributeValue(element, name.0, &mut value) };
+    ASKING_ACCESSIBILITY.store(false, Ordering::Relaxed);
     (status == 0 && !value.is_null()).then_some(Owned(value))
 }
 
@@ -449,8 +472,10 @@ fn ax_bounds(element: CFTypeRef, range: CFRange) -> Option<CGRect> {
             return None;
         }
         let mut value: CFTypeRef = ptr::null();
+        ASKING_ACCESSIBILITY.store(true, Ordering::Relaxed);
         let status =
             AXUIElementCopyParameterizedAttributeValue(element, name.0, parameter.0, &mut value);
+        ASKING_ACCESSIBILITY.store(false, Ordering::Relaxed);
         if status != 0 || value.is_null() {
             return None;
         }
@@ -500,8 +525,6 @@ fn focused_caret_of(root: Owned, search: bool) -> Option<ScreenRect> {
     if root.0.is_null() {
         return None;
     }
-    // SAFETY: sets the timeout of requests made through this element, a local CF object.
-    unsafe { AXUIElementSetMessagingTimeout(root.0, AX_TIMEOUT_SECS) };
     let focused = ax_attribute(root.0, c"AXFocusedUIElement")?;
     if let Some(caret) = caret_of(&focused, search) {
         return Some(caret);
@@ -684,8 +707,6 @@ pub fn wake_accessibility(app: LazyApp, again: bool) -> bool {
     if app.0.is_null() {
         return false;
     }
-    // SAFETY: sets the timeout of requests made through this element, a local CF object.
-    unsafe { AXUIElementSetMessagingTimeout(app.0, AX_TIMEOUT_SECS) };
     let set = |name: &CStr, on: bool| {
         let name = Owned(cfstring(name));
         // SAFETY: `app` is a live AXUIElement, `name` a CFString and the value a static CF
@@ -734,8 +755,6 @@ pub fn focused_window_frame(pid: u64) -> Option<ScreenRect> {
     if app.0.is_null() {
         return None;
     }
-    // SAFETY: sets the timeout of requests made through this element, a local CF object.
-    unsafe { AXUIElementSetMessagingTimeout(app.0, AX_TIMEOUT_SECS) };
     let window = ax_attribute(app.0, c"AXFocusedWindow")?;
     let frame = ax_frame(window.0)?;
     Some(ScreenRect {
@@ -1210,17 +1229,11 @@ pub fn focused_window(pid: u32) -> u64 {
     if app.0.is_null() {
         return 0;
     }
-    // SAFETY: sets the timeout of requests made through this element, a local CF object.
-    unsafe { AXUIElementSetMessagingTimeout(app.0, AX_TIMEOUT_SECS) };
     let Some(window) = ax_attribute(app.0, c"AXFocusedWindow") else {
         return 0;
     };
-    // SAFETY: sets the timeout of a live element, and hashes it.
-    let id = unsafe {
-        AXUIElementSetMessagingTimeout(window.0, AX_TIMEOUT_SECS);
-        CFHash(window.0) as u64
-    }
-    .max(1);
+    // SAFETY: hashes a live element.
+    let id = unsafe { CFHash(window.0) as u64 }.max(1);
     WINDOWS.with(|w| w.borrow_mut().insert(id, window));
     id
 }

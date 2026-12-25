@@ -115,6 +115,7 @@ pub fn run(config: Config) -> Result<()> {
     let mtm = MainThreadMarker::new().expect("run must be called on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    ffi::limit_accessibility_waits();
 
     HOTKEYS.with(|h| *h.borrow_mut() = hotkeys::from_config(&config));
     let tap = TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms);

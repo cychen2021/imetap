@@ -7,7 +7,8 @@
 
 Reads imetap-telemetry.log (and the rotated .old file) and prints, per onset class and per
 program, the number of typing onsets, mode errors and the error rate, then a histogram of the
-pause before the errors that came after a pause.
+pause before the errors that came after a pause. On macOS it also counts the times the main thread
+was stuck.
 
 Usage: scripts/telemetry.py [--log PATH] [--top N]
 """
@@ -39,7 +40,7 @@ PAUSE_BUCKETS = [
 
 @dataclass
 class Event:
-    kind: str  # "onset" or "error"
+    kind: str  # "onset", "error" or "stall"
     fields: dict[str, str]
 
 
@@ -59,7 +60,7 @@ def parse(path: Path) -> list[Event]:
     events = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         words = line.split()
-        if len(words) < 2 or words[1] not in ("onset", "error"):
+        if len(words) < 2 or words[1] not in ("onset", "error", "stall"):
             continue
         fields = dict(w.split("=", 1) for w in words[2:] if "=" in w)
         events.append(Event(words[1], fields))
@@ -104,6 +105,21 @@ def pause_histogram(events: list[Event]) -> Table:
     return table
 
 
+def stall_table(events: list[Event]) -> Table:
+    stalls = [e for e in events if e.kind == "stall"]
+    table = Table(title="Main thread stalls (macOS)")
+    table.add_column("during")
+    table.add_column("stalls", justify="right")
+    table.add_column("longest ms", justify="right")
+    table.add_column("held keys", justify="right")
+    for during in sorted({e.fields.get("during", "-") for e in stalls}):
+        group = [e for e in stalls if e.fields.get("during", "-") == during]
+        longest = max(int(e.fields.get("busy_ms", "0")) for e in group)
+        held = sum(int(e.fields.get("held", "0")) for e in group)
+        table.add_row(during, str(len(group)), str(longest), str(held))
+    return table
+
+
 def main(
     log: Annotated[
         Path | None, typer.Option(help="The log to read. Defaults to the one imetapd writes.")
@@ -120,6 +136,7 @@ def main(
     console.print(rate_table("By class", "class", events, top=len(events) or 1))
     console.print(rate_table("By program", "exe", events, top=top))
     console.print(pause_histogram(events))
+    console.print(stall_table(events))
 
 
 if __name__ == "__main__":

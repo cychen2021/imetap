@@ -65,3 +65,7 @@ Start `imetapd --debug` and read the `restore` lines in the debug log. Give two 
 - [ ] With Mingkuai enabled, `fixed_per_process:mingkuai:en` sets its mode, and a Shift toggle inside Mingkuai is remembered by `per_process`. Still to check by hand: the mode was changed over Mingkuai's socket, since Mingkuai ignores a synthetic Shift.
 - [ ] `startup = "doubao"` sets Doubao at login. With Mingkuai's server stopped, `startup = "mingkuai:ch"` retries, gives up after 10 s, and shows the HUD. Still to check with Doubao installed: the Mingkuai part passes, and without Doubao the startup gives up after 10 s and shows the HUD.
 - [x] With "Automatically switch to a document's input source" on, `scope = "global"` keeps one source everywhere.
+
+## Read the macOS stall telemetry
+
+- [ ] After a few weeks of use (from 2026-12-25), run `uv run scripts/telemetry.py` on the Mac and look at the `stall` table. If stalls `during=accessibility` happen more than rarely or last over a second, move the caret lookup off the main thread (Where to Look - 2 of `checkpoints/cp-261207/review.md`). Telemetry must be on (`imetap switch telemetry status`). Look into C2 of the same review at the same time: whether switching the tap off lets go of a key already handed to the stuck callback. The `stall` lines do not answer that, they only show whether it matters.
