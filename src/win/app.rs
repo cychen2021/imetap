@@ -105,6 +105,14 @@ const APPLY: Duration = Duration::from_millis(50);
 /// A switch that waited longer than this is dropped. The hold has given the keys typed after it
 /// back by then, in the old mode, and a switch that came later would flip the mode under them.
 const STALE: Duration = Duration::from_millis(HOLD_TIMEOUT_MS as u64);
+/// How long a hold waits for the switcher to replay its keys. After this the hold ends anyway, so a
+/// stuck switcher never swallows the keyboard.
+const REPLAY_LIMIT: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// The number of replays sent to the switcher and not done yet, and when the oldest was sent.
+    static REPLAYS: Cell<(u32, Option<Instant>)> = const { Cell::new((0, None)) };
+}
 
 /// Held while the input method or its mode is changed: by a switch of the user on the switcher,
 /// and by a restore or the startup state on the worker.
@@ -980,20 +988,30 @@ fn create_window(instance: HINSTANCE) -> Result<HWND> {
     }
 }
 
-/// Replays what was held back, or, when nothing is left, ends the hold. Called again after every
-/// replay, so keys typed meanwhile also stay in order. Waits while a double tap or a restore still
-/// holds the keys.
+/// Replays what was held back, or, when nothing is left and the switcher has replayed it all, ends
+/// the hold. Called again after every replay, so keys typed meanwhile also stay in order. Waits
+/// while a double tap or a restore still holds the keys. A replay that takes over `REPLAY_LIMIT`
+/// is no longer waited for.
 fn drain(hwnd: HWND) {
     if HOLD.with(|h| h.borrow().waits()) {
         return;
     }
     let held = HOLD.with(|h| h.borrow_mut().take());
-    if held.is_empty() {
+    let (pending, since) = REPLAYS.get();
+    let overdue = pending > 0 && since.is_some_and(|since| since.elapsed() > REPLAY_LIMIT);
+    let done = held.is_empty() && pending == 0;
+    if !held.is_empty() {
+        let since = since.filter(|_| pending > 0).unwrap_or_else(Instant::now);
+        REPLAYS.set((pending + 1, Some(since)));
+        act(Action::Replay(held));
+    }
+    if done || overdue {
+        if overdue {
+            debug::log(|| "hold: gave up waiting for a replay".to_string());
+        }
         HOLD.with(|h| h.borrow_mut().stop());
         // SAFETY: stops the timer set in `begin_hold`. Fails harmlessly when it is not running.
         unsafe { KillTimer(Some(hwnd), TIMER_HOLD).ok() };
-    } else {
-        act(Action::Replay(held));
     }
 }
 
@@ -1191,6 +1209,8 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_REPLAYED => {
+            let (pending, since) = REPLAYS.get();
+            REPLAYS.set((pending.saturating_sub(1), since));
             drain(hwnd);
             LRESULT(0)
         }
