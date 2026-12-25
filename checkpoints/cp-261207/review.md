@@ -75,9 +75,11 @@ C3 is fixed: `drain` counts the replays the switcher has not done yet and keeps 
 
 C4. `src/win/hooks.rs:40` with `src/win/app.rs:739-750`: the restore hold lasts 2.5 s, but a slow Pinyin restore plus a queued job can take longer, and a restore has no stale check like F1. Check: on Windows, `scope = "per_process"`, Microsoft Pinyin in Chinese in one window and English in another. Switch to the English one right after a heavy app start (taskbar busy) and type at once. A problem if: the mode flips in the middle of the word. Then: skip the toggle when the restore hold has already run out.
 
+C4 is fixed: when the restore hold runs out after catching a key press, the rest of the restore is dropped. It still changes the mode late when typing starts only after the hold ran out, or when a modifier was down at the focus change, so that no hold began. The check above was not run.
+
 C5. `src/input/retype.rs` (`tap.retype_pause_ms = 500`): the pause is measured from the last letter to the second Ctrl tap, so the double tap itself takes most of it. Check: `imetap config set tap.retype true`, run `imetapd --debug`, type a word in the wrong mode and double tap Ctrl at your normal speed ten times. Read `since_last_ms` in the log. A problem if: it is often above 500 and nothing was retyped. Then: raise the default.
 
-C4 is fixed: when the restore hold runs out after catching a key press, the rest of the restore is dropped. It still changes the mode late when typing starts only after the hold ran out, or when a modifier was down at the focus change, so that no hold began. The check above was not run.
+C5 is fixed: a press of Ctrl now counts as a key of the run, so the pause is measured between two keys and no longer over the whole double tap. The default stays at 500 ms. The check above was not run.
 
 ## Past concerns, checked again
 

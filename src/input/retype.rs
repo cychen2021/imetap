@@ -111,7 +111,7 @@ pub struct Retype {
     ctrl_down: bool,
     /// Shift, Alt or Win is held, so a letter is a shortcut or a capital.
     modifier_down: bool,
-    /// When the last letter or Backspace of the run was typed.
+    /// When the last letter or Backspace of the run was typed, or Ctrl was pressed after it.
     last_at: u64,
     /// The run taken by the second tap of a double tap, kept until the toggle.
     taken: Option<Letters>,
@@ -141,7 +141,15 @@ impl Retype {
     /// event, so that a key that resolves a pending double tap starts the next run.
     pub fn key(&mut self, typed: Typed, now: u64) {
         match typed {
-            Typed::Ctrl { down } => self.ctrl_down = down,
+            Typed::Ctrl { down } => {
+                // A press of Ctrl counts as a key of the run, so that the time the double tap
+                // itself takes is not one pause. Auto-repeats of a held Ctrl do not count.
+                if down && !self.ctrl_down {
+                    self.check_pause(now);
+                    self.last_at = now;
+                }
+                self.ctrl_down = down;
+            }
             Typed::Modifier { down } => {
                 self.modifier_down = down;
                 if down {
@@ -354,6 +362,14 @@ mod tests {
         let mut r = Retype::default();
         typed(&mut r, "NIHAO", 0);
         assert_eq!(double_tap(&mut r, 400 + DEFAULT_PAUSE_MS + 1), "");
+
+        // A slow double tap takes over the pause in all, but not between two of its keys.
+        typed(&mut r, "NIHAO", 2000);
+        r.key(Typed::Ctrl { down: true }, 2800);
+        r.key(Typed::Ctrl { down: false }, 2900);
+        r.key(Typed::Ctrl { down: true }, 3200);
+        r.tap(Tap::Double, 3300);
+        assert_eq!(word(&r.take_for_toggle()), "NIHAO");
     }
 
     #[test]
