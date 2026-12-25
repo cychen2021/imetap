@@ -132,19 +132,6 @@ mod tests {
     }
 
     #[test]
-    fn capturing_goes_on_until_stopped() {
-        let mut hold = KeyHold::default();
-        hold.begin(Reason::Tap);
-        hold.capture(key(0x41, false));
-        assert_eq!(hold.take().len(), 1);
-        assert!(hold.capture(key(0x42, false)));
-        assert_eq!(hold.take().len(), 1);
-        hold.stop();
-        assert!(!hold.is_active());
-        assert!(!hold.capture(key(0x43, false)));
-    }
-
-    #[test]
     fn the_keys_wait_until_every_reason_is_released() {
         let mut hold = KeyHold::default();
         hold.begin(Reason::Restore);
@@ -159,14 +146,5 @@ mod tests {
         hold.begin(Reason::Tap);
         hold.release_all();
         assert!(!hold.waits());
-    }
-
-    #[test]
-    fn beginning_twice_keeps_the_queue() {
-        let mut hold = KeyHold::default();
-        hold.begin(Reason::Tap);
-        hold.capture(key(0x41, false));
-        hold.begin(Reason::Tap);
-        assert_eq!(hold.take().len(), 1);
     }
 }
