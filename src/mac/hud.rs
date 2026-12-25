@@ -74,7 +74,6 @@ impl Hud {
                 NSSize::new(width - stripe_width, 66.0 * scale),
             ),
             52.0 * scale,
-            true,
             &NSColor::whiteColor(),
         );
         let stripe = NSView::new(mtm);
@@ -90,7 +89,6 @@ impl Hud {
                 NSSize::new(stripe_width, 60.0 * scale),
             ),
             40.0 * scale,
-            true,
             &NSColor::blackColor(),
         );
         if let Some(view) = panel.contentView() {
@@ -238,18 +236,13 @@ fn label(
     mtm: MainThreadMarker,
     frame: NSRect,
     size: f64,
-    bold: bool,
     color: &NSColor,
 ) -> Retained<NSTextField> {
     let field = NSTextField::labelWithString(ns_string!(""), mtm);
     field.setFrame(frame);
     field.setAlignment(NSTextAlignment::Center);
     field.setTextColor(Some(color));
-    let font = if bold {
-        NSFont::boldSystemFontOfSize(size)
-    } else {
-        NSFont::systemFontOfSize(size)
-    };
+    let font = NSFont::boldSystemFontOfSize(size);
     field.setFont(Some(&font));
     field
 }

@@ -13,7 +13,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::WaitNamedPipeW;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
-use windows::core::HSTRING;
+use windows::core::{HSTRING, Result as WinResult};
 
 /// How long a read or a write waits for the server by default. A hung server would otherwise hold
 /// the worker, and every hotkey behind it.
@@ -112,10 +112,7 @@ impl Pipe {
 
     /// Starts a read or a write with `start` and waits for it, for at most `timeout_ms`. Cancels it
     /// when the time is up. Returns the number of bytes moved.
-    fn transfer(
-        &self,
-        start: impl FnOnce(*mut OVERLAPPED) -> windows::core::Result<()>,
-    ) -> Result<u32> {
+    fn transfer(&self, start: impl FnOnce(*mut OVERLAPPED) -> WinResult<()>) -> Result<u32> {
         let mut overlapped = OVERLAPPED {
             hEvent: self.event,
             ..Default::default()

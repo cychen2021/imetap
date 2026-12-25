@@ -1,11 +1,11 @@
 //! Socket I/O to the Mingkuai server (`mingkuaid`). The message format is in `crate::protocol::mingkuai`.
 
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, bail};
 
 use crate::protocol::mingkuai::{self, Server, parse_mode_reply, socket_path, watch_mode_request};
 
@@ -38,7 +38,7 @@ fn call(request: &[u8]) -> Result<Vec<u8>> {
     stream.set_write_timeout(Some(CALL_TIMEOUT))?;
     let result = stream
         .write_all(request)
-        .map_err(anyhow::Error::from)
+        .map_err(Error::from)
         .and_then(|()| read_reply(&mut stream));
     if result.as_ref().is_err_and(timed_out)
         && let Ok(mut until) = SILENT_UNTIL.lock()
@@ -49,13 +49,9 @@ fn call(request: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Whether an error is a socket timeout, which the system reports as `WouldBlock` or `TimedOut`.
-fn timed_out(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<io::Error>().is_some_and(|e| {
-        matches!(
-            e.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-        )
-    })
+fn timed_out(e: &Error) -> bool {
+    e.downcast_ref::<io::Error>()
+        .is_some_and(|e| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
 }
 
 /// Calls `on_mode` with the mode now and after each change, until the connection fails. It blocks,

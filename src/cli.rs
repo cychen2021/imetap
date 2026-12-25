@@ -424,16 +424,16 @@ fn reload() -> Result<()> {
                 "imetapd did not reload: it may read another configuration file than this command, which is invalid (run `imetap daemon run` in its environment to see the error)"
             );
         }
-        // An older imetapd quits on the request without starting a copy of itself.
-    } else {
-        platform::stop()?;
-        // Wait for the old instance to release its single-instance lock.
-        for _ in 0..50 {
-            if !platform::is_running() {
-                break;
-            }
-            sleep(Duration::from_millis(100));
+        bail!("imetapd quit and did not start again: `imetap daemon start` starts it");
+    }
+    // It went away, or did not answer the request.
+    platform::stop()?;
+    // Wait for the old instance to release its single-instance lock.
+    for _ in 0..50 {
+        if !platform::is_running() {
+            break;
         }
+        sleep(Duration::from_millis(100));
     }
     platform::start(debug)?;
     println!("imetapd reloaded the configuration");
@@ -511,6 +511,7 @@ mod platform {
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use std::path::Path;
+    use std::time::Duration;
 
     use anyhow::{Result, bail};
 
@@ -543,7 +544,7 @@ mod platform {
     pub fn request_reload() -> Result<bool> {
         Ok(false)
     }
-    pub fn wait_for_exit(_: u32, _: std::time::Duration) {}
+    pub fn wait_for_exit(_: u32, _: Duration) {}
     pub fn available_imes() -> Vec<Ime> {
         vec![Ime::Us, Ime::Pinyin, Ime::Doubao, Ime::Shuangpin]
     }

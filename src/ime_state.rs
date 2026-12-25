@@ -388,6 +388,7 @@ pub struct ImeState {
 }
 
 impl ImeState {
+    /// The state of `settings`, with no records yet.
     pub fn new(settings: Settings) -> ImeState {
         ImeState {
             settings,
@@ -395,6 +396,7 @@ impl ImeState {
         }
     }
 
+    /// The settings it was made with.
     pub fn settings(&self) -> &Settings {
         &self.settings
     }

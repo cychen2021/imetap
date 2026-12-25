@@ -257,6 +257,7 @@ pub fn run(config: Config) -> Result<()> {
     let hud = Hud::new(Kind::Box)?;
     let tag = Hud::new(Kind::Tag)?;
     let rule = HudRule::new(config.hud.on_window_switch, config.hud.wait_for_typing);
+    // SAFETY: asks for the handle of the running executable, which stays loaded.
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let hwnd = create_window(instance)?;
     MAIN.with(|m| m.set(hwnd.0 as isize));
@@ -848,13 +849,12 @@ pub fn running_debug_log() -> Option<bool> {
     (sent.0 != 0).then_some(answer != 0)
 }
 
-/// Asks the running instance to quit. Returns false if none was running.
 /// The name of the window message that makes a running instance restart itself, as it was started.
 const RELOAD_REQUEST: PCWSTR = w!("imetap_reload");
 
 /// Asks the running instance to restart itself with the same executable, arguments and
 /// environment, which reads the configuration file again. Returns false when none runs or it does
-/// not take the request (an older version), and fails when it finds its configuration file invalid.
+/// not answer the request, and fails when it finds its configuration file invalid.
 pub fn request_reload() -> Result<bool> {
     let Some(hwnd) = find_running() else {
         return Ok(false);
@@ -903,6 +903,7 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) {
     }
 }
 
+/// Asks the running instance to quit. Returns false if none was running.
 pub fn stop() -> Result<bool> {
     let Some(hwnd) = find_running() else {
         return Ok(false);

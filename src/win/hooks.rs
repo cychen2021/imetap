@@ -36,7 +36,7 @@ use crate::telemetry::{self, Telemetry};
 
 /// The longest keys are held back. A retype reads the focus and the mode first, so it takes longer
 /// than a plain toggle.
-pub(super) const HOLD_TIMEOUT_MS: u32 = 1500;
+pub const HOLD_TIMEOUT_MS: u32 = 1500;
 /// The longest keys are held back for a restore of the input state, which may wait for the
 /// modifiers to be released and for Microsoft Pinyin to show its mode.
 const RESTORE_HOLD_TIMEOUT_MS: u32 = 2500;

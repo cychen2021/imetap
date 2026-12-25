@@ -10,13 +10,14 @@
 //! The CLI talks to the GUI process over `~/.local/share/wezterm/gui-sock-<pid>`, and runs with
 //! `--no-auto-start`, since without a GUI it would start a mux server of its own.
 
+use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
 use crate::hud::ScreenRect;
@@ -150,7 +151,7 @@ pub fn query(gui: &Path, pid: u32) -> Result<Cursor> {
 
 /// The socket of the GUI process `pid`.
 fn socket(pid: u32) -> Result<PathBuf> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+    let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .context("no home directory")?;
     Ok(PathBuf::from(home)
         .join(".local/share/wezterm")
@@ -197,7 +198,7 @@ fn finish(mut child: Child, deadline: Instant) -> Result<String> {
     };
     let out = reader
         .join()
-        .map_err(|_| anyhow::anyhow!("the reader of `wezterm cli` panicked"))??;
+        .map_err(|_| anyhow!("the reader of `wezterm cli` panicked"))??;
     if !status.success() {
         bail!("`wezterm cli` failed with {status}");
     }

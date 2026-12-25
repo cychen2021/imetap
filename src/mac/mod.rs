@@ -275,8 +275,7 @@ pub fn stop() -> Result<bool> {
 
 /// Asks the running instance, with `SIGHUP`, to restart itself with the same executable,
 /// arguments and environment, which reads the configuration file again. Returns false when none
-/// runs. An older version quits on the signal without a replacement, and one that finds its
-/// configuration file invalid keeps running, which the caller sees.
+/// runs. One that finds its configuration file invalid keeps running, which the caller sees.
 pub fn request_reload() -> Result<bool> {
     let Some(pid) = running_pid() else {
         return Ok(false);

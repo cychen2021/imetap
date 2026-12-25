@@ -13,6 +13,7 @@
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::{ptr, slice};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -38,9 +39,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Interface;
 
+use super::{ime, mingkuai};
 use crate::debug;
 use crate::hud::{CARET_GAP, HEIGHT, MINI_SCALE, ScreenRect, WIDTH, place_at_caret, wezterm};
-use crate::win::{ime, mingkuai};
 
 /// Where the tag goes, in physical pixels, and the DPI of its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,9 +345,9 @@ fn last_rectangle(range: &IUIAutomationTextRange) -> Option<ScreenRect> {
         let count = (upper + 1).max(0) as usize;
         let mut rect = None;
         if count >= 4 {
-            let mut data: *mut c_void = std::ptr::null_mut();
+            let mut data: *mut c_void = ptr::null_mut();
             if SafeArrayAccessData(array, &mut data).is_ok() {
-                let values = std::slice::from_raw_parts(data as *const f64, count);
+                let values = slice::from_raw_parts(data as *const f64, count);
                 let last = &values[(count / 4 - 1) * 4..][..4];
                 let (left, top) = (last[0].round() as i32, last[1].round() as i32);
                 rect = Some(ScreenRect {
