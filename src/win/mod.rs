@@ -6,7 +6,9 @@
 mod app;
 pub mod autostart;
 mod caret;
+mod control;
 mod doubao;
+mod hold;
 mod hooks;
 mod hotkeys;
 mod hud;
@@ -14,16 +16,18 @@ pub mod ime;
 mod ime_hotkey;
 mod mingkuai;
 mod pipe;
+mod switcher;
 mod tray;
 mod uia;
+mod worker;
 
-pub use app::{
-    is_running, request_reload, run, running_debug_log, running_pid, stop, wait_for_exit,
+pub use app::run;
+pub use control::{
+    is_running, request_reload, running_debug_log, running_pid, stop, wait_for_exit,
 };
 
 use std::hint::black_box;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,7 +38,6 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use self::hooks::RESTORE_GIVEN_UP;
 use crate::debug;
 use crate::ime_state::Target;
 use crate::input::hold::HeldKey;
@@ -43,7 +46,7 @@ use crate::state::{Ime, Snapshot};
 
 /// Fails when the restore in `window` came too late: the user has started typing there.
 fn check_restore_wanted(window: isize) -> Result<()> {
-    if RESTORE_GIVEN_UP.load(Ordering::SeqCst) == window {
+    if hold::restore_given_up(window) {
         bail!("typing had started before the restore was done, so it was dropped");
     }
     Ok(())

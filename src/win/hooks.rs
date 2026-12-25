@@ -7,8 +7,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::Instant;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -16,30 +14,24 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT,
-    MSLLHOOKSTRUCT, PostMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    MSLLHOOKSTRUCT, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
     WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
 };
 
 use super::app::{
-    TIMER_HOLD, WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY, WM_TRIPLE_TAP,
-    WM_TYPED,
+    WM_PASSIVE, WM_REMIND, WM_TAP, WM_TAP_PENDING, WM_TELEMETRY, WM_TRIPLE_TAP, WM_TYPED,
 };
+use super::hold;
 use crate::config::Config;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::ime_state::{HoldHint, Platform};
-use crate::input::hold::{HeldKey, KeyHold, Reason};
+use crate::input::hold::HeldKey;
 use crate::input::onset::{HudOnset, Press};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
 use crate::telemetry::{self, Telemetry};
 
-/// The longest keys are held back. A retype reads the focus and the mode first, so it takes longer
-/// than a plain toggle.
-pub const HOLD_TIMEOUT_MS: u32 = 1500;
-/// The longest keys are held back for a restore of the input state, which may wait for the
-/// modifiers to be released and for Microsoft Pinyin to show its mode.
-const RESTORE_HOLD_TIMEOUT_MS: u32 = 2500;
 /// Shift, Ctrl, Alt and Win, either side.
 const HELD_MODIFIER_VKS: [i32; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C];
 
@@ -66,24 +58,13 @@ const LLKHF_EXTENDED: u32 = 0x01;
 const LLKHF_INJECTED: u32 = 0x10;
 const LLMHF_INJECTED: u32 = 0x01;
 
-/// The window whose restore ran out of time after the user had started typing there, 0 for none.
-/// The worker drops that restore, so that the input state does not change in the middle of a word.
-pub static RESTORE_GIVEN_UP: AtomicIsize = AtomicIsize::new(0);
-
 thread_local! {
     pub static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
     /// The main window, as an integer handle.
     pub static MAIN: Cell<isize> = const { Cell::new(0) };
     pub static TAP_ENABLED: Cell<bool> = const { Cell::new(false) };
-    /// When the hold of the last double tap started, `None` when that tap held no keys.
-    pub static TAP_HOLD_AT: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// Keys typed while a double tap or a restore of the input state is applied.
-    pub static HOLD: RefCell<KeyHold> = RefCell::new(KeyHold::default());
-    /// The foreground window whose restore holds the keys, 0 for none.
-    pub static RESTORE_HOLD_WINDOW: Cell<isize> = const { Cell::new(0) };
     /// The next debounced read is for a window where a restore may follow, so it comes sooner.
     pub static FAST_READ: Cell<bool> = const { Cell::new(false) };
-    pub static HOLD_ENABLED: Cell<bool> = const { Cell::new(false) };
     /// The letters typed since the last break, which a double tap retypes. Never logged.
     pub static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
     pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
@@ -343,37 +324,23 @@ fn post_tap(tap: Tap) {
     match tap {
         Tap::None => {}
         Tap::Pending => {
-            begin_hold();
+            hold::begin_tap();
             post_main(WM_TAP_PENDING);
         }
         Tap::Double => {
-            begin_hold();
+            hold::begin_tap();
             post_main(WM_TAP);
         }
         Tap::Triple => post_main(WM_TRIPLE_TAP),
     }
 }
 
-/// Starts holding back keys until the double tap has taken effect.
-fn begin_hold() {
-    if !HOLD_ENABLED.with(Cell::get) {
-        TAP_HOLD_AT.set(None);
-        return;
-    }
-    TAP_HOLD_AT.set(Some(Instant::now()));
-    HOLD.with(|h| h.borrow_mut().begin(Reason::Tap));
-    arm_hold_timer(HOLD_TIMEOUT_MS);
-}
-
 /// Starts holding back keys when focus comes to a window where the input state may be restored,
 /// until the worker has read it and restored it. Not while a modifier is down: the keys of a
 /// shortcut in progress, such as Alt+Tab, go through.
 fn begin_restore_hold(window: isize) {
-    // Focus came anew, so an earlier restore that was given up says nothing about this one.
-    RESTORE_GIVEN_UP.store(0, Ordering::SeqCst);
     // Focus moved on before the last window was read. Its keys now wait for this one.
-    if RESTORE_HOLD_WINDOW.with(Cell::get) != 0 {
-        RESTORE_HOLD_WINDOW.with(|w| w.set(window));
+    if hold::focus_moved(window) {
         FAST_READ.with(|f| f.set(true));
         return;
     }
@@ -396,16 +363,7 @@ fn begin_restore_hold(window: isize) {
     {
         return;
     }
-    HOLD.with(|h| h.borrow_mut().begin(Reason::Restore));
-    RESTORE_HOLD_WINDOW.with(|w| w.set(window));
-    arm_hold_timer(RESTORE_HOLD_TIMEOUT_MS);
-}
-
-/// (Re)arms the timer that ends a hold that was never drained.
-fn arm_hold_timer(ms: u32) {
-    let hwnd = MAIN.with(Cell::get);
-    // SAFETY: arms a timer of the main window, from its own thread.
-    unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_HOLD, ms, None) };
+    hold::begin_restore(window);
 }
 
 fn post_main(message: u32) {
@@ -464,13 +422,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             // A key typed while a double tap or a restore is being applied waits for it. This runs
             // before `post_tap`, so the Ctrl release that completes the double tap itself goes
             // through.
-            let held = HOLD.with(|h| {
-                h.borrow_mut().capture(HeldKey {
-                    vk: info.vkCode,
-                    scan: info.scanCode,
-                    extended: info.flags.0 & LLKHF_EXTENDED != 0,
-                    up: matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP),
-                })
+            let held = hold::capture(HeldKey {
+                vk: info.vkCode,
+                scan: info.scanCode,
+                extended: info.flags.0 & LLKHF_EXTENDED != 0,
+                up: matches!(wparam.0 as u32, WM_KEYUP | WM_SYSKEYUP),
             });
             post_tap(tap);
             if held {
