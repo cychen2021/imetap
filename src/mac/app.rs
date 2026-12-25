@@ -58,7 +58,7 @@ struct State {
     config: Config,
     engine: Engine,
     hud: Hud,
-    /// The tag at the caret, for `hud.position = "adhere"`.
+    /// The tag at the caret, for `hud.position = "caret"`.
     tag: Hud,
     status_item: Retained<NSStatusItem>,
     /// When the HUD shows, with the last state read.
@@ -124,7 +124,7 @@ pub fn run(config: Config) -> Result<()> {
     hooks::set_retype_pause(config.tap.retype_pause_ms);
     hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
     let hud = &config.hud;
-    hooks::set_hud_onset((hud.enabled && hud.on_typing_onset).then_some(hud.typing_pause_secs));
+    hooks::set_hud_onset((hud.enabled && hud.on_typing_start).then_some(hud.typing_pause_secs));
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());
@@ -134,7 +134,7 @@ pub fn run(config: Config) -> Result<()> {
     let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
     let hud = Hud::new(mtm, 1.0);
     let tag = Hud::new(mtm, MINI_SCALE);
-    let rule = HudRule::new(config.hud.on_window_switch, config.hud.quiet);
+    let rule = HudRule::new(config.hud.on_window_switch, config.hud.wait_for_typing);
     // Checked when the file was loaded.
     let settings = config.ime_state(Platform::CURRENT)?;
     PER_WINDOW.set(
@@ -454,7 +454,7 @@ fn spawn_mingkuai_watcher() {
 }
 
 /// Runs on the main thread after a typing key that may show the HUD: a typing onset
-/// (`hud.on_typing_onset`) when `onset`, or a key while a showing waits for one (`hud.quiet`).
+/// (`hud.on_typing_start`) when `onset`, or a key while a showing waits for one (`hud.wait_for_typing`).
 pub fn typed_key(onset: bool) {
     probe(Reading::Typed { onset });
 }
@@ -525,17 +525,17 @@ fn focus_changed() {
     }
 }
 
-/// With `hud.position = "adhere"`, turns on the accessibility of the app in front, a moment after
+/// With `hud.position = "caret"`, turns on the accessibility of the app in front, a moment after
 /// it came there, when it is a Chromium, Electron or Firefox app, which builds its tree only on
 /// demand, so that the caret is there by the time the HUD shows.
 fn wake_accessibility() {
-    let adhere = STATE.with(|s| {
+    let tag_on = STATE.with(|s| {
         s.try_borrow().ok().and_then(|s| {
             s.as_ref()
-                .map(|s| s.config.hud.position != HudPosition::Default)
+                .map(|s| s.config.hud.position != HudPosition::Box)
         })
     });
-    if adhere != Some(true) {
+    if tag_on != Some(true) {
         return;
     }
     let Some(app) = ffi::frontmost_lazy_accessibility() else {
@@ -660,7 +660,7 @@ fn show_hud(state: &mut State, snapshot: Snapshot) {
         a.set(a.get() + 1);
         a.get()
     });
-    if state.config.hud.position == HudPosition::Default {
+    if state.config.hud.position == HudPosition::Box {
         present(state, snapshot, None);
         return;
     }

@@ -3,7 +3,7 @@
 //!
 //! [`OnsetDetector`] is a pure state machine fed with key presses, mouse activity, clicks and focus
 //! changes, with their timestamps in milliseconds. Telemetry counts its onsets, and the HUD can show
-//! on them (`hud.on_typing_onset`), each with a detector of its own and its own pause.
+//! on them (`hud.on_typing_start`), each with a detector of its own and its own pause.
 
 /// A key press, sorted by what it means to onsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub struct Break {
     pub clicked: bool,
 }
 
-/// The onsets that show the HUD (`hud.on_typing_onset`): the first typing key after a pause of
+/// The onsets that show the HUD (`hud.on_typing_start`): the first typing key after a pause of
 /// at least the HUD's own pause, or after a click. A window switch alone is not one, since the HUD
 /// shows on a window switch anyway.
 #[derive(Debug, Clone)]

@@ -120,7 +120,7 @@ impl Engine {
         }
     }
 
-    /// Where the tag of `hud.position = "adhere"` goes for the caret of the foreground window, or
+    /// Where the tag of `hud.position = "caret"` goes for the caret of the foreground window, or
     /// `None` when no caret can be found. `mingkuai` asks Mingkuai too, when it is the input
     /// method, and `wezterm` asks `wezterm cli` (`hud.wezterm_caret`). `tried` lists what each
     /// source gave, for the debug log.

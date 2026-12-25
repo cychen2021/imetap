@@ -122,10 +122,10 @@ thread_local! {
     /// `None` when telemetry is off. It is fed with the wall clock of `now_ms`, since the clock
     /// of the tap's events is not documented.
     static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
-    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`). On the clock of
+    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_start`). On the clock of
     /// `now_ms`, like telemetry.
     static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
-    /// A passive showing waits for the next typing key (`hud.quiet`). The main thread sets it
+    /// A passive showing waits for the next typing key (`hud.wait_for_typing`). The main thread sets it
     /// after each reading.
     pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
     /// When the last double tap, or the first tap of one, was recognised, on the clock of `now_ms`.
@@ -390,8 +390,8 @@ fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
     HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update))
 }
 
-/// Handles a key press for the HUD: a typing onset (`hud.on_typing_onset`), or a typing key while
-/// a showing waits for one (`hud.quiet`), reads the state once the tap callback returns, once for
+/// Handles a key press for the HUD: a typing onset (`hud.on_typing_start`), or a typing key while
+/// a showing waits for one (`hud.wait_for_typing`), reads the state once the tap callback returns, once for
 /// both.
 fn hud_key(code: i64, flags: u64) {
     let pending = HUD_PENDING.with(Cell::get);

@@ -1,4 +1,4 @@
-//! The text cursor of WezTerm, for the tag of `hud.position = "adhere"` (`hud.wezterm_caret`).
+//! The text cursor of WezTerm, for the tag of `hud.position = "caret"` (`hud.wezterm_caret`).
 //!
 //! WezTerm exposes its cursor to no caret source of the system, so imetap asks WezTerm itself:
 //! `wezterm cli list` gives each pane's size and cursor cell, and `wezterm cli list-clients` the

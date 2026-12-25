@@ -1,5 +1,5 @@
 //! The HUD: a translucent, click-through, always-on-top box near the bottom of the foreground
-//! window's monitor, or, with `hud.position = "adhere"`, a small tag of the same look at the caret.
+//! window's monitor, or, with `hud.position = "caret"`, a small tag of the same look at the caret.
 //!
 //! Both are layered windows that never take the focus. The box follows the system DPI, as it always
 //! has. The tag is created per-monitor DPI aware and sized for the DPI of the caret's monitor.

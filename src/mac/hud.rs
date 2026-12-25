@@ -1,5 +1,5 @@
 //! The HUD: a translucent, click-through panel near the bottom of the screen with keyboard focus,
-//! or the smaller tag of `hud.position = "adhere"` at the text caret. Both are a `Hud`, at a scale.
+//! or the smaller tag of `hud.position = "caret"` at the text caret. Both are a `Hud`, at a scale.
 
 use objc2::rc::Retained;
 use objc2_app_kit::{

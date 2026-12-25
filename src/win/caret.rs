@@ -1,4 +1,4 @@
-//! Finds the text caret of the foreground window, for the tag of `hud.position = "adhere"`, and
+//! Finds the text caret of the foreground window, for the tag of `hud.position = "caret"`, and
 //! where the tag goes.
 //!
 //! Five sources, in order: `GetGUIThreadInfo` (Win32 edit controls and apps that move the system

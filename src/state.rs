@@ -302,8 +302,8 @@ pub enum Reading {
     Changed { text_field: Option<bool> },
     /// Mingkuai reported a new mode.
     MingkuaiMode,
-    /// A key that types, which is a typing onset (`hud.on_typing_onset`) when `onset`. It comes
-    /// for an onset, and for any typing key while a showing is pending (`hud.quiet`).
+    /// A key that types, which is a typing onset (`hud.on_typing_start`) when `onset`. It comes
+    /// for an onset, and for any typing key while a showing is pending (`hud.wait_for_typing`).
     Typed { onset: bool },
 }
 
@@ -317,14 +317,14 @@ pub struct Decision {
 }
 
 /// When the HUD shows, the same on both platforms. It remembers the last state read, the state the
-/// last time the focus was in a text field, and with `hud.quiet` the window where a passive showing
+/// last time the focus was in a text field, and with `hud.wait_for_typing` the window where a passive showing
 /// waits for typing.
 #[derive(Debug, Default)]
 pub struct HudRule {
     /// Show the HUD when the state changes without being asked (`hud.on_window_switch`).
     on_window_switch: bool,
-    /// Passive showings wait for typing (`hud.quiet`).
-    quiet: bool,
+    /// Passive showings wait for typing (`hud.wait_for_typing`).
+    wait_for_typing: bool,
     /// The window of the last reading, as the platform names it.
     window: u64,
     /// The window where a passive showing waits for a typing key.
@@ -343,11 +343,11 @@ pub struct HudRule {
 }
 
 impl HudRule {
-    /// The rule with `hud.on_window_switch` and `hud.quiet`.
-    pub fn new(on_window_switch: bool, quiet: bool) -> HudRule {
+    /// The rule with `hud.on_window_switch` and `hud.wait_for_typing`.
+    pub fn new(on_window_switch: bool, wait_for_typing: bool) -> HudRule {
         HudRule {
             on_window_switch,
-            quiet,
+            wait_for_typing,
             ..HudRule::default()
         }
     }
@@ -387,7 +387,7 @@ impl HudRule {
     /// - A typing key: a showing pending for the window shows. A typing onset shows too, when the
     ///   state differs from the one the HUD last showed. Both on one key show once.
     ///
-    /// With `hud.quiet`, the passive showings (a change and the reminder) do not show but become
+    /// With `hud.wait_for_typing`, the passive showings (a change and the reminder) do not show but become
     /// pending for the window, until a typing key there, a reading in another window, or any other
     /// showing.
     pub fn read(&mut self, now: Snapshot, reading: Reading) -> Decision {
@@ -434,7 +434,7 @@ impl HudRule {
             // A showing at once, such as a new mode of Mingkuai, shows what a pending one would.
             self.pending = None;
         }
-        if show && passive && self.quiet {
+        if show && passive && self.wait_for_typing {
             if self.pending.is_none() {
                 self.before_pending = before;
             }
@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn quiet_passive_showings_wait_for_typing_in_their_window() {
+    fn passive_showings_wait_for_typing_in_their_window() {
         let zh = Snapshot::new(Ime::Doubao, Some(true));
         let en = Snapshot::new(Ime::Us, None);
         let changed = Reading::Changed { text_field: None };

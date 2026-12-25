@@ -20,7 +20,7 @@ pub const CORNER_RADIUS: i32 = 24;
 /// Gap between the box and the bottom edge of the screen's work area.
 pub const BOTTOM_MARGIN: i32 = 48;
 
-/// The size of the tag that `hud.position = "adhere"` shows at the caret, against the box: 54 by 23
+/// The size of the tag that `hud.position = "caret"` shows at the caret, against the box: 54 by 23
 /// logical pixels, with the same layout. Big enough to read at a glance, small enough to sit under
 /// a line of text without covering the next words.
 pub const MINI_SCALE: f64 = 0.225;

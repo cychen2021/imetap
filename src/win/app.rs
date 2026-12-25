@@ -81,8 +81,8 @@ const WM_MINGKUAI: u32 = WM_APP + 9;
 pub const WM_TELEMETRY: u32 = WM_APP + 10;
 /// From the worker: where the tag goes for a showing, in `App::located`.
 const WM_LOCATED: u32 = WM_APP + 11;
-/// From the hooks: a typing key that may show the HUD, a typing onset (`hud.on_typing_onset`) when
-/// `wparam` is 1, or a key while a showing waits (`hud.quiet`).
+/// From the hooks: a typing key that may show the HUD, a typing onset (`hud.on_typing_start`) when
+/// `wparam` is 1, or a key while a showing waits (`hud.wait_for_typing`).
 pub const WM_TYPED: u32 = WM_APP + 12;
 
 const TIMER_DEBOUNCE: usize = 1;
@@ -180,7 +180,7 @@ enum Job {
     /// The mode of Mingkuai changed inside Mingkuai. Read the state and show it if Mingkuai is the
     /// active input method.
     MingkuaiMode,
-    /// Find the caret, for a showing of the tag (`hud.position = "adhere"`). The snapshot to show,
+    /// Find the caret, for a showing of the tag (`hud.position = "caret"`). The snapshot to show,
     /// and the foreground window it was read for.
     Locate(Snapshot, isize),
     /// Set `ime_state.startup` in the window in front when imetapd started (0 until the first
@@ -219,7 +219,7 @@ struct Outcome {
 struct App {
     config: Config,
     hud: Hud,
-    /// The tag at the caret, for `hud.position = "adhere"`.
+    /// The tag at the caret, for `hud.position = "caret"`.
     tag: Hud,
     jobs: Sender<Job>,
     actions: Sender<Action>,
@@ -256,7 +256,7 @@ pub fn run(config: Config) -> Result<()> {
 
     let hud = Hud::new(Kind::Box)?;
     let tag = Hud::new(Kind::Tag)?;
-    let rule = HudRule::new(config.hud.on_window_switch, config.hud.quiet);
+    let rule = HudRule::new(config.hud.on_window_switch, config.hud.wait_for_typing);
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let hwnd = create_window(instance)?;
     MAIN.with(|m| m.set(hwnd.0 as isize));
@@ -1111,12 +1111,12 @@ fn on_outcomes(hwnd: HWND) {
     }
 }
 
-/// Shows the HUD: the box, or with `hud.position = "adhere"` the tag at the caret, which the worker
+/// Shows the HUD: the box, or with `hud.position = "caret"` the tag at the caret, which the worker
 /// finds first. The box shows when it cannot.
 fn show_hud(app: &App, snapshot: Snapshot) {
     match app.config.hud.position {
-        HudPosition::Default => app.hud.show(snapshot, &app.config.hud),
-        HudPosition::Adhere => {
+        HudPosition::Box => app.hud.show(snapshot, &app.config.hud),
+        HudPosition::Caret => {
             let _ = app.jobs.send(Job::Locate(snapshot, ime::foreground()));
         }
     }

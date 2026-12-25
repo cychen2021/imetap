@@ -46,12 +46,12 @@ on_window_switch = true
 wait_for_text_field = true
 # Also show the HUD on the first typing key after a pause of typing_pause_secs, or after a click,
 # when the state differs from the one the HUD last showed. That key goes through at once.
-on_typing_onset = false
+on_typing_start = false
 typing_pause_secs = 300
 # The window switch showing and the reminder wait for the next key you type in that window, and are
 # dropped when you leave the window first, so passing through windows shows nothing. Hotkeys, Ctrl
 # taps and typing onsets still show at once.
-quiet = false
+wait_for_typing = false
 # How long it stays fully visible, in milliseconds.
 duration_ms = 1500
 # How long it takes to fade in and to fade out, in milliseconds. 0 for none.
@@ -59,11 +59,11 @@ fade_in_ms = 350
 fade_out_ms = 250
 # 0.05 (almost invisible) to 1.0 (opaque).
 opacity = 0.85
-# Where it shows: "default" for the box near the bottom of the screen, "adhere" for a small tag just
+# Where it shows: "box" for the box near the bottom of the screen, "caret" for a small tag just
 # above and to the right of the text caret. Where the caret cannot be found, that showing uses the box.
 # VS Code needs "editor.editContext": false in its settings.json for the tag to reach its cursor.
-position = "default"
-# With position = "adhere", ask WezTerm for its cursor through `wezterm cli`, since WezTerm shows it
+position = "box"
+# With position = "caret", ask WezTerm for its cursor through `wezterm cli`, since WezTerm shows it
 # to no caret source of the system. Each showing in WezTerm then runs two short `wezterm cli` calls.
 wezterm_caret = true
 
@@ -111,12 +111,12 @@ lang_indicator = true
 # Show the HUD again when the input method may have been forgotten.
 enabled = false
 # "resume": when you come back after the computer sat idle (no key, mouse or focus-window activity).
-# "resume-and-switch": also when you leave a window you used for `dwell_secs` or longer without the
+# "resume_and_switch": also when you leave a window you used for `dwell_secs` or longer without the
 # HUD appearing, even if the next window has the same input method.
 mode = "resume"
 # How long without activity counts as idle, in seconds.
 idle_secs = 300
-# How long a window must have been used, in seconds (resume-and-switch only).
+# How long a window must have been used, in seconds (resume_and_switch only).
 dwell_secs = 300
 
 [ime_state]

@@ -87,9 +87,9 @@ thread_local! {
     /// The letters typed since the last break, which a double tap retypes. Never logged.
     pub static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
     pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
-    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_onset`).
+    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_start`).
     static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
-    /// A passive showing waits for the next typing key (`hud.quiet`). The window sets it after
+    /// A passive showing waits for the next typing key (`hud.wait_for_typing`). The window sets it after
     /// each reading.
     pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
     /// `None` when telemetry is off.
@@ -130,14 +130,14 @@ impl Hooks {
             // Telemetry needs them too. Turned on while running, when nothing else installed them,
             // it sees input only from the next start.
             let telemetry = telemetry::file::enabled();
-            let onset = config.hud.enabled && config.hud.on_typing_onset;
+            let onset = config.hud.enabled && config.hud.on_typing_start;
             if onset {
                 let now = GetTickCount() as u64;
                 HUD_ONSET.with(|o| {
                     *o.borrow_mut() = Some(HudOnset::new(config.hud.typing_pause_secs, now));
                 });
             }
-            let quiet = config.hud.enabled && config.hud.quiet;
+            let waits = config.hud.enabled && config.hud.wait_for_typing;
             // Keys typed during a restore of the input state are held.
             let restores = config
                 .ime_state(Platform::CURRENT)
@@ -148,7 +148,7 @@ impl Hooks {
                 || wait_for_text
                 || telemetry
                 || onset
-                || quiet
+                || waits
             {
                 keyboard =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance), 0).ok();
@@ -264,8 +264,8 @@ fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
     HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update))
 }
 
-/// Handles a key press for the HUD: a typing onset (`hud.on_typing_onset`), or a typing key while
-/// a showing waits for one (`hud.quiet`), asks the window to read the state, once for both.
+/// Handles a key press for the HUD: a typing onset (`hud.on_typing_start`), or a typing key while
+/// a showing waits for one (`hud.wait_for_typing`), asks the window to read the state, once for both.
 fn hud_key(vk: u32, now: u64) {
     let pending = HUD_PENDING.with(Cell::get);
     if !pending && HUD_ONSET.with(|o| o.borrow().is_none()) {
