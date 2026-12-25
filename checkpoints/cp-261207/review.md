@@ -77,6 +77,8 @@ C4. `src/win/hooks.rs:40` with `src/win/app.rs:739-750`: the restore hold lasts 
 
 C5. `src/input/retype.rs` (`tap.retype_pause_ms = 500`): the pause is measured from the last letter to the second Ctrl tap, so the double tap itself takes most of it. Check: `imetap config set tap.retype true`, run `imetapd --debug`, type a word in the wrong mode and double tap Ctrl at your normal speed ten times. Read `since_last_ms` in the log. A problem if: it is often above 500 and nothing was retyped. Then: raise the default.
 
+C4 is fixed: when the restore hold runs out after catching a key press, the rest of the restore is dropped. It still changes the mode late when typing starts only after the hold ran out, or when a modifier was down at the focus change, so that no hold began. The check above was not run.
+
 ## Past concerns, checked again
 
 - Writing rules (no semicolons or em dashes in comments, docs and help): none found.

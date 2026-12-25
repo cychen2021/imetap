@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -63,6 +64,10 @@ const WINEVENT_OUTOFCONTEXT: u32 = 0;
 const LLKHF_EXTENDED: u32 = 0x01;
 const LLKHF_INJECTED: u32 = 0x10;
 const LLMHF_INJECTED: u32 = 0x01;
+
+/// The window whose restore ran out of time after the user had started typing there, 0 for none.
+/// The worker drops that restore, so that the input state does not change in the middle of a word.
+pub static RESTORE_GIVEN_UP: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
     pub static TAP: RefCell<TapDetector> = RefCell::new(TapDetector::default());
@@ -366,6 +371,8 @@ fn begin_hold() {
 /// until the worker has read it and restored it. Not while a modifier is down: the keys of a
 /// shortcut in progress, such as Alt+Tab, go through.
 fn begin_restore_hold(window: isize) {
+    // Focus came anew, so an earlier restore that was given up says nothing about this one.
+    RESTORE_GIVEN_UP.store(0, Ordering::SeqCst);
     // Focus moved on before the last window was read. Its keys now wait for this one.
     if RESTORE_HOLD_WINDOW.with(Cell::get) != 0 {
         RESTORE_HOLD_WINDOW.with(|w| w.set(window));

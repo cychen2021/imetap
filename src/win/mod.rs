@@ -24,6 +24,7 @@ pub use app::{
 
 use std::hint::black_box;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,11 +35,20 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
+use self::hooks::RESTORE_GIVEN_UP;
 use crate::debug;
 use crate::ime_state::Target;
 use crate::input::hold::HeldKey;
 use crate::input::retype::Letters;
 use crate::state::{Ime, Snapshot};
+
+/// Fails when the restore in `window` came too late: the user has started typing there.
+fn check_restore_wanted(window: isize) -> Result<()> {
+    if RESTORE_GIVEN_UP.load(Ordering::SeqCst) == window {
+        bail!("typing had started before the restore was done, so it was dropped");
+    }
+    Ok(())
+}
 
 /// How long a retype waits after cancelling or erasing the letters before it toggles, and after
 /// the toggle before it types them again, for the application and the input method to catch up.
@@ -232,6 +242,7 @@ impl Engine {
     pub fn apply(&self, target: Target) -> Result<()> {
         let window = self.foreground();
         if self.ime() != target.ime {
+            check_restore_wanted(window)?;
             self.set_and_wait(target.ime)?;
             if self.foreground() != window {
                 bail!("the foreground window changed during the restore");
@@ -244,8 +255,14 @@ impl Engine {
             return Ok(());
         };
         match target.ime {
-            Ime::Doubao if doubao::is_chinese()? != chinese => doubao::set_chinese(chinese),
-            Ime::Mingkuai if mingkuai::is_chinese()? != chinese => mingkuai::set_chinese(chinese),
+            Ime::Doubao if doubao::is_chinese()? != chinese => {
+                check_restore_wanted(window)?;
+                doubao::set_chinese(chinese)
+            }
+            Ime::Mingkuai if mingkuai::is_chinese()? != chinese => {
+                check_restore_wanted(window)?;
+                mingkuai::set_chinese(chinese)
+            }
             Ime::Pinyin => self.set_pinyin_mode(chinese, window),
             _ => Ok(()),
         }
@@ -283,6 +300,7 @@ impl Engine {
         if self.foreground() != window || self.ime() != Ime::Pinyin {
             bail!("the foreground window changed before the toggle");
         }
+        check_restore_wanted(window)?;
         ime_hotkey::send_toggle()?;
         let started = Instant::now();
         while started.elapsed() < MODE_CONFIRM {

@@ -34,8 +34,8 @@ use windows::core::{PCWSTR, w};
 use super::caret::TagPlace;
 use super::hooks::{
     self, FAST_READ, HOLD, HOLD_ENABLED, HOLD_TIMEOUT_MS, HUD_PENDING, Hooks, MAIN, REMIND_PENDING,
-    REMINDER, RESTORE_HINT, RESTORE_HOLD_WINDOW, RETYPE, RETYPE_ENABLED, TAP, TAP_ENABLED,
-    TELEMETRY_EVENTS, WAIT_FOR_TEXT,
+    REMINDER, RESTORE_GIVEN_UP, RESTORE_HINT, RESTORE_HOLD_WINDOW, RETYPE, RETYPE_ENABLED, TAP,
+    TAP_ENABLED, TELEMETRY_EVENTS, WAIT_FOR_TEXT,
 };
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
 use super::hud::{Hud, Kind};
@@ -1225,7 +1225,12 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_HOLD => {
-            RESTORE_HOLD_WINDOW.with(|w| w.set(0));
+            let restoring = RESTORE_HOLD_WINDOW.replace(0);
+            // The keys go out in the old state, so a restore still to come is too late.
+            if restoring != 0 && HOLD.with(|h| h.borrow().has_captured(|key| !key.up)) {
+                debug::log(|| "hold: the restore is too late, dropping it".to_string());
+                RESTORE_GIVEN_UP.store(restoring, Ordering::SeqCst);
+            }
             HOLD.with(|h| h.borrow_mut().release_all());
             drain(hwnd);
             LRESULT(0)

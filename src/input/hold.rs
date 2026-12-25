@@ -76,6 +76,11 @@ impl<K> KeyHold<K> {
         self.active
     }
 
+    /// Whether a captured event that was not taken yet matches `test`.
+    pub fn has_captured(&self, test: impl FnMut(&K) -> bool) -> bool {
+        self.queue.iter().any(test)
+    }
+
     /// Offers an event: when active it is queued and the caller must swallow it (`true`). Otherwise
     /// the caller lets it through.
     pub fn capture(&mut self, key: K) -> bool {

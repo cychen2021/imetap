@@ -60,7 +60,7 @@ On Windows, the system setting "Let me use a different input method for each app
 
 On macOS, the input source is one for the whole system, unless "Automatically switch to a document's input source" is on in the Input Sources settings, which makes each document keep its own. `platform_default` leaves either behaviour alone, and Mingkuai's mode lives in its server, so it is the same everywhere. `global` and `per_process` act when another app comes to the front. `per_window` and `persist_per_window` also follow the focused window inside an app, through Accessibility. The bundle id is tried as well as the executable name when a rule matches. Restores select the input source, and set Mingkuai's mode over its socket.
 
-The keys you type while imetap puts a state back are held and replayed once it is in place, so the first key lands in the right state. The HUD shows the state after the restore, and the window switch showing and quiet mode compare against it. What imetap restores is not a switch of yours: it is not retyped by a double tap and not counted in the telemetry.
+The keys you type while imetap puts a state back are held and replayed once it is in place, so the first key lands in the right state. On Windows they are held for 2.5 seconds at most. If the restore takes longer and you have started typing, imetap drops what is left of it and shows the HUD with the reason, so that the mode does not change in the middle of a word. The HUD shows the state after the restore, and the window switch showing and quiet mode compare against it. What imetap restores is not a switch of yours: it is not retyped by a double tap and not counted in the telemetry.
 
 ## Mingkuai
 
