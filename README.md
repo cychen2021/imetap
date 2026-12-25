@@ -17,6 +17,7 @@ The full documentation is in [`docs/`](docs/index.md):
 - [Install](docs/install.md)
 - [Usage](docs/usage.md)
 - [Configuration](docs/configuration.md)
+- [The tag at the caret](docs/caret.md)
 - [Platform notes](docs/platform-notes.md)
 
 ## Quick start
