@@ -177,6 +177,8 @@ pub fn set(enabled: bool, debug: bool) -> Result<bool> {
 }
 
 fn set_run_entry(enabled: bool, debug: bool) -> Result<()> {
+    // Built first, so that a failure cannot leave the key open.
+    let command = enabled.then(|| run_command(debug)).transpose()?;
     // SAFETY: the key handle is closed before returning and the data slice outlives the call.
     unsafe {
         let mut key = HKEY::default();
@@ -188,8 +190,7 @@ fn set_run_entry(enabled: bool, debug: bool) -> Result<()> {
             &mut key,
         )
         .ok()?;
-        let result = if enabled {
-            let command = run_command(debug)?;
+        let result = if let Some(command) = command {
             let wide: Vec<u8> = command
                 .encode_utf16()
                 .chain(Some(0))

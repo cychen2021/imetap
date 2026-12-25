@@ -655,7 +655,7 @@ fn spawn_worker(
                     PostMessageW(
                         Some(HWND(main as *mut _)),
                         WM_RESTORED,
-                        WPARAM(window as usize),
+                        WPARAM(read_in as usize),
                         LPARAM(0),
                     )
                     .ok()
@@ -1063,7 +1063,7 @@ fn on_outcomes(hwnd: HWND) {
             HUD_PENDING.with(|p| p.set(app.rule.pending()));
             debug::log(|| format!("outcome {reading:?} snapshot={snapshot:?} -> {decision:?}"));
             if decision.show && app.config.hud.enabled {
-                show_hud(app, snapshot);
+                show_hud(app, snapshot, outcome.window);
                 REMINDER.with(|r| {
                     if let Some(r) = r.borrow_mut().as_mut() {
                         r.hud_shown(now_ms());
@@ -1079,12 +1079,12 @@ fn on_outcomes(hwnd: HWND) {
 }
 
 /// Shows the HUD: the box, or with `hud.position = "caret"` the tag at the caret, which the worker
-/// finds first. The box shows when it cannot.
-fn show_hud(app: &App, snapshot: Snapshot) {
+/// finds first. The box shows when it cannot. `window` is the window `snapshot` was read in.
+fn show_hud(app: &App, snapshot: Snapshot, window: isize) {
     match app.config.hud.position {
         HudPosition::Box => app.hud.show(snapshot, &app.config.hud),
         HudPosition::Caret => {
-            let _ = app.jobs.send(Job::Locate(snapshot, ime::foreground()));
+            let _ = app.jobs.send(Job::Locate(snapshot, window));
         }
     }
 }
