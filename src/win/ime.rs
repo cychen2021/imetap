@@ -311,9 +311,8 @@ fn active_profile() -> Option<TF_INPUTPROCESSORPROFILE> {
 /// Puts this thread on the keyboard layout of the foreground window. TSF answers `GetActiveProfile`
 /// for the calling thread, whose own layout is set at its first input call and does not follow the
 /// foreground. A thread that started on another language, as at login when the default input
-/// language is English, would read the profile of that language while the foreground uses a
-/// Chinese input method. The layout set is the one in effect,
-/// so this switches nothing for the user.
+/// language is English, would read the profile of that language while the foreground uses a Chinese
+/// input method. The layout set is the one in effect, so this switches nothing for the user.
 fn follow_foreground_layout() {
     let foreground = layout();
     // SAFETY: reads and sets the layout of this thread only. It reaches no window but those of this
