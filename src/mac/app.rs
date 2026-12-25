@@ -23,12 +23,14 @@ use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::hud::{MINI_SCALE, ScreenRect, wezterm};
-use crate::ime_state::{FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target};
+use crate::ime_state::{
+    FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target, restore_error,
+};
 use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
 use crate::state::{HudRule, Ime, Reading, Snapshot};
-use crate::telemetry::{self, Context, Event};
+use crate::telemetry::{self, Context, Event, OnsetContext};
 
 /// How long input-source and focus notifications may settle before the state is read.
 const DEBOUNCE_SECS: f64 = 0.25;
@@ -63,7 +65,7 @@ struct State {
     rule: HudRule,
     probe_timer: Option<Timer>,
     /// The id and context of the last telemetry onset, which its mode error is tagged with.
-    last_onset: Option<(u64, Context)>,
+    last_onset: OnsetContext,
     /// `None` when imetap never acts on a focus change.
     ime_state: Option<ImeState>,
     /// `ime_state.startup`.
@@ -155,7 +157,7 @@ pub fn run(config: Config) -> Result<()> {
             status_item,
             rule,
             probe_timer: None,
-            last_onset: None,
+            last_onset: OnsetContext::default(),
             ime_state,
             startup,
         })
@@ -334,14 +336,7 @@ fn follow_focus(state: &mut State, snapshot: Snapshot, switched: bool) -> (Snaps
     ime_state.restored(after);
     let hint = ime_state.hold_hint();
     RESTORE_HINT.with(|h| *h.borrow_mut() = Some(hint));
-    let error = match applied {
-        Err(e) => Some(format!("cannot restore {target:?} in {}: {e:#}", key.exe)),
-        Ok(()) if !target.holds(after) => Some(format!(
-            "restored {target:?} in {} but the state is {after:?}",
-            key.exe
-        )),
-        Ok(()) => None,
-    };
+    let error = restore_error(target, &key.exe, applied, after);
     debug::log(|| {
         format!(
             "restore {target:?} exe={} from={snapshot:?} to={after:?} error={error:?}",
@@ -609,21 +604,11 @@ pub fn log_telemetry(event: Event) {
             return;
         };
         let Some(state) = s.as_mut() else { return };
-        let read = |state: &State| Context {
+        let engine = &state.engine;
+        let context = state.last_onset.of(&event, || Context {
             exe: ffi::frontmost_exe(),
-            snapshot: state.engine.snapshot(),
-        };
-        let context = match &event {
-            Event::Onset(onset) => {
-                let context = read(state);
-                state.last_onset = Some((onset.id, context.clone()));
-                context
-            }
-            Event::Error(error) => match state.last_onset.take() {
-                Some((id, context)) if id == error.onset.id => context,
-                _ => read(state),
-            },
-        };
+            snapshot: engine.snapshot(),
+        });
         if let Err(e) = telemetry::file::append(&telemetry::line(&event, &context)) {
             eprintln!("imetap: {e:#}");
         }
@@ -768,7 +753,8 @@ fn locate_off_main(
         });
         let reported = (cursor.is_none() && mingkuai)
             .then(|| {
-                mingkuai::caret()
+                mingkuai::SERVER
+                    .caret()
                     .inspect_err(|e| errors.push(format!("mingkuai: {e:#}")))
                     .ok()
                     .flatten()

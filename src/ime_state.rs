@@ -357,6 +357,23 @@ impl Slot {
     }
 }
 
+/// Why a restore of `target` in the program `exe` fell short, `None` when it did not. `applied` is
+/// how applying it ended, and `after` the state read then.
+pub fn restore_error(
+    target: Target,
+    exe: &str,
+    applied: Result<()>,
+    after: Snapshot,
+) -> Option<String> {
+    match applied {
+        Err(e) => Some(format!("cannot restore {target:?} in {exe}: {e:#}")),
+        Ok(()) if !target.holds(after) => Some(format!(
+            "restored {target:?} in {exe} but the state is {after:?}"
+        )),
+        Ok(()) => None,
+    }
+}
+
 /// The records of the states, and the decision of what to restore on a focus change.
 #[derive(Debug, Default)]
 pub struct ImeState {

@@ -6,6 +6,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 
+/// The Windows process flag that gives a child no console of its parent.
+#[cfg(windows)]
+pub const DETACHED_PROCESS: u32 = 0x0000_0008;
+/// The Windows process flag that opens no console window for a console program.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Where `scripts/install.py` puts the macOS app bundle's executable, relative to the home directory.
 pub const MAC_BUNDLE_EXE: &str = "Applications/imetap.app/Contents/MacOS/imetapd";
 
@@ -56,8 +63,7 @@ pub fn spawn_replacement() -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NO_WINDOW
-        command.creation_flags(0x0000_0008 | 0x0800_0000);
+        command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
     }
     command.spawn().map(drop)
 }

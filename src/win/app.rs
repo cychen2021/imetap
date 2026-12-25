@@ -44,14 +44,16 @@ use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
-use crate::ime_state::{FocusKey, ImeState, Plan, Platform, Scope, Settings, Target};
+use crate::ime_state::{
+    FocusKey, ImeState, Plan, Platform, Scope, Settings, Target, restore_error,
+};
 use crate::input::hold::HeldKey;
 use crate::input::hold::Reason;
 use crate::input::retype::Letters;
 use crate::input::tap::{Tap, TapDetector};
 use crate::protocol::mingkuai as mingkuai_wire;
 use crate::state::{HudRule, Ime, Reading, Snapshot};
-use crate::telemetry::{self, Context, Event};
+use crate::telemetry::{self, Context, Event, OnsetContext};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 /// The worker finished a job and queued an outcome.
@@ -375,7 +377,7 @@ fn spawn_switcher(rx: Receiver<Action>, jobs: Sender<Job>, main: isize) {
         init_com();
         let engine = Engine::new();
         // The context of the last onset, for the error that may follow it.
-        let mut last_onset: Option<(u64, Context)> = None;
+        let mut last_onset = OnsetContext::default();
         let post = |message: u32| {
             // SAFETY: posting to the main window handle, which outlives the switcher.
             unsafe { PostMessageW(Some(HWND(main as *mut _)), message, WPARAM(0), LPARAM(0)).ok() };
@@ -759,14 +761,10 @@ fn follow_focus(
     // The focus moved on during the restore, so the window now in front gets a reading and a
     // restore of its own. Showing the state this one ended in would show a stale state there.
     let moved = engine.foreground() != window;
-    let error = match applied {
-        _ if moved => None,
-        Err(e) => Some(format!("cannot restore {target:?} in {}: {e:#}", key.exe)),
-        Ok(()) if !target.holds(after) => Some(format!(
-            "restored {target:?} in {} but the state is {after:?}",
-            key.exe
-        )),
-        Ok(()) => None,
+    let error = if moved {
+        None
+    } else {
+        restore_error(target, &key.exe, applied, after)
     };
     debug::log(|| {
         format!(
@@ -782,29 +780,14 @@ fn follow_focus(
 
 /// Appends the line of a telemetry event. An onset gets the context read now, and an error the
 /// context of its onset.
-fn log_telemetry(
-    engine: &Engine,
-    last_onset: &mut Option<(u64, Context)>,
-    event: Event,
-    window: isize,
-) {
+fn log_telemetry(engine: &Engine, last_onset: &mut OnsetContext, event: Event, window: isize) {
     // The mode is read now. That is still before any toggle that followed the event, since the
     // switcher takes its actions in order.
     let read = || Context {
         exe: ime::window_exe(window),
         snapshot: engine.snapshot(),
     };
-    let context = match &event {
-        Event::Onset(onset) => {
-            let context = read();
-            *last_onset = Some((onset.id, context.clone()));
-            context
-        }
-        Event::Error(error) => match last_onset.take() {
-            Some((id, context)) if id == error.onset.id => context,
-            _ => read(),
-        },
-    };
+    let context = last_onset.of(&event, read);
     if let Err(e) = telemetry::file::append(&telemetry::line(&event, &context)) {
         eprintln!("imetap: {e:#}");
     }

@@ -137,7 +137,7 @@ impl Engine {
     fn chinese(&self, ime: Ime) -> Option<bool> {
         match ime {
             Ime::Doubao => doubao::is_chinese().ok(),
-            Ime::Mingkuai => mingkuai::is_chinese().ok(),
+            Ime::Mingkuai => mingkuai::SERVER.is_chinese().ok(),
             Ime::Pinyin => self.tray.as_ref().and_then(|t| t.chinese_mode()),
             _ => None,
         }
@@ -258,9 +258,9 @@ impl Engine {
                 check_restore_wanted(window)?;
                 doubao::set_chinese(chinese)
             }
-            Ime::Mingkuai if mingkuai::is_chinese()? != chinese => {
+            Ime::Mingkuai if mingkuai::SERVER.is_chinese()? != chinese => {
                 check_restore_wanted(window)?;
-                mingkuai::set_chinese(chinese)
+                mingkuai::SERVER.set_chinese(chinese)
             }
             Ime::Pinyin => self.set_pinyin_mode(chinese, window),
             _ => Ok(()),
@@ -318,7 +318,7 @@ impl Engine {
     pub fn toggle(&self) -> Result<()> {
         match ime::current() {
             Ime::Doubao => doubao::set_chinese(!doubao::is_chinese()?),
-            Ime::Mingkuai => mingkuai::set_chinese(!mingkuai::is_chinese()?),
+            Ime::Mingkuai => mingkuai::SERVER.set_chinese(!mingkuai::SERVER.is_chinese()?),
             Ime::Pinyin => ime_hotkey::send_toggle(),
             _ => Ok(()),
         }

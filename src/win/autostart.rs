@@ -9,7 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{self, Command, Output};
 use std::{env, fs};
 
-use crate::daemon_path::daemon_exe;
+use crate::daemon_path::{CREATE_NO_WINDOW, daemon_exe};
 
 use anyhow::Result;
 use windows::Win32::System::Registry::{
@@ -21,8 +21,6 @@ use windows::core::HSTRING;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "imetap";
 const TASK: &str = "imetap";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 fn schtasks(args: &[&str]) -> Option<Output> {
     Command::new("schtasks")
         .args(args)

@@ -148,7 +148,8 @@ fn place_for(caret: ScreenRect, source: &'static str) -> Option<TagPlace> {
 /// The caret that Mingkuai's text service last reported, if it is in the window in front. A
 /// failed call goes into `tried`.
 fn mingkuai_caret(tried: &mut Vec<String>) -> Option<ScreenRect> {
-    let caret = mingkuai::caret()
+    let caret = mingkuai::SERVER
+        .caret()
         .inspect_err(|e| tried.push(format!("mingkuai=Err({e:#})")))
         .ok()??;
     // SAFETY: reads the foreground window handle and its top-level ancestor, which may be null.

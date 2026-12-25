@@ -7,10 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::protocol::mingkuai::{
-    Caret, LENGTH_LEN, get_caret_request, get_mode_request, parse_caret_reply, parse_length,
-    parse_mode_reply, set_mode_request, socket_path, watch_mode_request,
-};
+use crate::protocol::mingkuai::{self, Server, parse_mode_reply, socket_path, watch_mode_request};
 
 /// How long a call waits for the server. The server answers at once, so this only bounds a hung one.
 const CALL_TIMEOUT: Duration = Duration::from_millis(500);
@@ -28,11 +25,7 @@ fn open() -> Result<UnixStream> {
 }
 
 fn read_reply(stream: &mut UnixStream) -> Result<Vec<u8>> {
-    let mut prefix = [0u8; LENGTH_LEN];
-    stream.read_exact(&mut prefix)?;
-    let mut body = vec![0u8; parse_length(prefix)?];
-    stream.read_exact(&mut body)?;
-    Ok(body)
+    mingkuai::read_reply(|buffer| Ok(stream.read_exact(buffer)?))
 }
 
 fn call(request: &[u8]) -> Result<Vec<u8>> {
@@ -75,17 +68,5 @@ pub fn watch(mut on_mode: impl FnMut(bool)) -> Result<()> {
     }
 }
 
-/// Whether Mingkuai is in Chinese mode. The mode is the same in all applications.
-pub fn is_chinese() -> Result<bool> {
-    parse_mode_reply(&call(&get_mode_request())?)
-}
-
-/// Puts Mingkuai into Chinese or English mode, in all applications.
-pub fn set_chinese(chinese: bool) -> Result<()> {
-    parse_mode_reply(&call(&set_mode_request(chinese))?).map(|_| ())
-}
-
-/// The caret that Mingkuai's text service last reported, `None` before its first report.
-pub fn caret() -> Result<Option<Caret>> {
-    parse_caret_reply(&call(&get_caret_request())?)
-}
+/// The requests to the server.
+pub const SERVER: Server = Server { call };

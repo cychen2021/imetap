@@ -225,6 +225,27 @@ pub struct Context {
     pub snapshot: Snapshot,
 }
 
+/// Keeps the context of the last onset, which the error that may follow it gets.
+#[derive(Debug, Default)]
+pub struct OnsetContext(Option<(u64, Context)>);
+
+impl OnsetContext {
+    /// The context of `event`. `read` gives the context as it is now.
+    pub fn of(&mut self, event: &Event, read: impl FnOnce() -> Context) -> Context {
+        match event {
+            Event::Onset(onset) => {
+                let context = read();
+                self.0 = Some((onset.id, context.clone()));
+                context
+            }
+            Event::Error(error) => match self.0.take() {
+                Some((id, context)) if id == error.onset.id => context,
+                _ => read(),
+            },
+        }
+    }
+}
+
 /// The log line of an event, without the timestamp. It holds counts, lengths and names only.
 pub fn line(event: &Event, context: &Context) -> String {
     let onset_fields = |o: &Onset| {

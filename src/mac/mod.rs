@@ -66,7 +66,7 @@ impl Engine {
         let chinese = match ime {
             Ime::Us | Ime::Other => None,
             // The mode of Mingkuai is in its server. Unknown while the server is down.
-            Ime::Mingkuai => mingkuai::is_chinese().ok(),
+            Ime::Mingkuai => mingkuai::SERVER.is_chinese().ok(),
             _ => Some(true),
         };
         let snapshot = Snapshot::new(ime, chinese);
@@ -105,8 +105,8 @@ impl Engine {
             }
         }
         match (target.ime, target.chinese) {
-            (Ime::Mingkuai, Some(chinese)) if mingkuai::is_chinese()? != chinese => {
-                mingkuai::set_chinese(chinese)
+            (Ime::Mingkuai, Some(chinese)) if mingkuai::SERVER.is_chinese()? != chinese => {
+                mingkuai::SERVER.set_chinese(chinese)
             }
             _ => Ok(()),
         }
@@ -116,7 +116,7 @@ impl Engine {
     /// of Mingkuai instead and stays in the same input source.
     pub fn toggle(&self) -> Result<()> {
         match self.snapshot().ime {
-            Ime::Mingkuai => mingkuai::set_chinese(!mingkuai::is_chinese()?),
+            Ime::Mingkuai => mingkuai::SERVER.set_chinese(!mingkuai::SERVER.is_chinese()?),
             Ime::Us | Ime::Other => self.set(last_chinese()),
             _ => self.set(Ime::Us),
         }

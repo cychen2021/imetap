@@ -447,15 +447,12 @@ mod platform {
 
     use anyhow::{Context, Result};
 
-    use crate::daemon_path::daemon_exe;
+    use crate::daemon_path::{CREATE_NO_WINDOW, DETACHED_PROCESS, daemon_exe};
     use crate::state::Ime;
     use crate::win::{Engine, autostart, ime, init_com};
     pub use crate::win::{
         is_running, open, request_reload, run, running_debug_log, running_pid, stop, wait_for_exit,
     };
-
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     /// The supported input methods that the system offers.
     pub fn available_imes() -> Vec<Ime> {
