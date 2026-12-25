@@ -35,7 +35,7 @@ use super::caret::TagPlace;
 use super::hooks::{
     self, FAST_READ, HOLD, HOLD_ENABLED, HOLD_TIMEOUT_MS, HUD_PENDING, Hooks, MAIN, REMIND_PENDING,
     REMINDER, RESTORE_GIVEN_UP, RESTORE_HINT, RESTORE_HOLD_WINDOW, RETYPE, RETYPE_ENABLED, TAP,
-    TAP_ENABLED, TELEMETRY_EVENTS, WAIT_FOR_TEXT,
+    TAP_ENABLED, TAP_HOLD_AT, TELEMETRY_EVENTS, WAIT_FOR_TEXT,
 };
 use super::hotkeys::{HOTKEY_IMES, register_hotkeys, unregister_hotkeys};
 use super::hud::{Hud, Kind};
@@ -102,8 +102,9 @@ const STARTUP_RETRY: Duration = Duration::from_secs(1);
 /// How long the switcher waits after a toggle before releasing the held-back keys, for the input
 /// method to apply it.
 const APPLY: Duration = Duration::from_millis(50);
-/// A switch that waited longer than this is dropped. The hold has given the keys typed after it
-/// back by then, in the old mode, and a switch that came later would flip the mode under them.
+/// A toggle or retype that waited longer than this since its hold started is dropped. The hold has
+/// given the keys typed after it back by then, in the old mode, and a toggle that came later would
+/// flip the mode under them. A switch by hotkey holds no keys and is never dropped.
 const STALE: Duration = Duration::from_millis(HOLD_TIMEOUT_MS as u64);
 /// How long a hold waits for the switcher to replay its keys. After this the hold ends anyway, so a
 /// stuck switcher never swallows the keyboard.
@@ -412,7 +413,8 @@ fn spawn_switcher(rx: Receiver<Action>, jobs: Sender<Job>, main: isize) {
             let step = format!("action {label}");
             let switching = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
             let waited = at.elapsed();
-            if waited > STALE {
+            // A hotkey holds no keys, so however late, it still does what the user asked for.
+            if toggled && waited > STALE {
                 // The hold has given the keys back already, so there is nothing to drain. A drain
                 // now could let go of the keys that a later double tap holds.
                 drop(switching);
@@ -1027,7 +1029,10 @@ fn toggle_action() -> Action {
             window: ime::foreground(),
         }
     };
-    Action::Switch(switch, Instant::now())
+    // Timed from the start of the hold, since a toggle must not run after the hold gave the keys
+    // back.
+    let held_since = TAP_HOLD_AT.get().unwrap_or_else(Instant::now);
+    Action::Switch(switch, held_since)
 }
 
 /// Adds the tray icon (`add`) or brings it up to date, and frees the icon it replaces.

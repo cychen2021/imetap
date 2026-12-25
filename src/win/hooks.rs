@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -74,6 +75,8 @@ thread_local! {
     /// The main window, as an integer handle.
     pub static MAIN: Cell<isize> = const { Cell::new(0) };
     pub static TAP_ENABLED: Cell<bool> = const { Cell::new(false) };
+    /// When the hold of the last double tap started, `None` when that tap held no keys.
+    pub static TAP_HOLD_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Keys typed while a double tap or a restore of the input state is applied.
     pub static HOLD: RefCell<KeyHold> = RefCell::new(KeyHold::default());
     /// The foreground window whose restore holds the keys, 0 for none.
@@ -361,8 +364,10 @@ fn post_tap(tap: Tap) {
 /// Starts holding back keys until the double tap has taken effect.
 fn begin_hold() {
     if !HOLD_ENABLED.with(Cell::get) {
+        TAP_HOLD_AT.set(None);
         return;
     }
+    TAP_HOLD_AT.set(Some(Instant::now()));
     HOLD.with(|h| h.borrow_mut().begin(Reason::Tap));
     arm_hold_timer(HOLD_TIMEOUT_MS);
 }
