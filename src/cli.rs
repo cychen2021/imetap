@@ -38,10 +38,13 @@ fn stdout_failed(e: io::Error) -> ! {
     panic!("failed printing to stdout: {e}");
 }
 
+/// The text of `--version`: the package version and the commit the binaries are built from.
+pub const VERSION: &str = env!("IMETAP_VERSION");
+
 /// Switch input methods, toggle Chinese/English and show a HUD for each change.
 #[derive(Parser)]
 #[command(
-    version,
+    version = VERSION,
     about,
     arg_required_else_help = true,
     disable_help_subcommand = true

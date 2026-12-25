@@ -6,10 +6,11 @@
 
 use anyhow::Result;
 use clap::Parser;
+use imetap::cli::VERSION;
 
 /// Resident process of imetap. Run `imetap --help` for the command line.
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version = VERSION, about)]
 struct Args {
     /// Write the debug log, the same as setting `IMETAP_DEBUG`.
     #[arg(long)]
