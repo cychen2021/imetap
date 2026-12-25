@@ -60,7 +60,11 @@ treeView-beta
             ime.rs ## which input source is which, and the last Chinese one
             mingkuai.rs ## reads and sets Mingkuai's mode over a Unix socket
             watchdog.rs ## switches the main event tap off while the main thread is stuck
-            ffi.rs ## the C and Objective-C bindings, and all the unsafe code
+            ffi/ ## the C and Objective-C bindings, and all the unsafe code
+                mod.rs ## the declarations, input sources, processes and AppKit
+                ax.rs ## Accessibility: the caret and the focused window
+                tap.rs ## event taps and posted keys
+                run_loop.rs ## the main run loop and queue, timers, signals
             autostart.rs ## the login item, a LaunchAgent plist
 ```
 
@@ -85,4 +89,4 @@ treeView-beta
 - Text fields (`win/uia.rs`): with `hud.wait_for_text_field`, the HUD shows on a window switch only once the focus is in a text field whose state differs from the last one. A window that tells nothing counts as text, except a Chromium window, which is asked again a few times first.
 - macOS: there is no mode to read, so the double tap swaps the US source and the last Chinese source. The event taps need the Accessibility permission, which belongs to the app bundle that `scripts/install.py` builds and signs. The system holds every key and click until the main tap's callback on the main thread returns, so `watchdog.rs` switches the tap off while the main thread has been busy in one step of its run loop for over 250 ms (for example on Accessibility calls to an app that hangs), and on again once it moves on. Keys and clicks then go straight to the apps, and hotkeys, Ctrl taps and held keys do not work meanwhile. `daemon_exe()` prefers that bundle.
 - Artwork: `assets/` for Windows (`logo.svg`, `tray.png`, `icon.ico`), `assets/mac/` for macOS (`icon.svg`, `menubar.svg`).
-- All `unsafe` FFI is confined to `src/win/` and `src/mac/ffi.rs`, each call with a `SAFETY` comment.
+- All `unsafe` FFI is confined to `src/win/` and `src/mac/ffi/`, each call with a `SAFETY` comment.

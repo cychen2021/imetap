@@ -35,7 +35,7 @@ Detailed user documentation is in `docs/` (`index.md` links the pages). README.m
 
 Rules that the code depends on:
 
-- All `unsafe` FFI is confined to `src/win/` and `src/mac/ffi.rs`, each call with a `SAFETY` comment.
+- All `unsafe` FFI is confined to `src/win/` and `src/mac/ffi/`, each call with a `SAFETY` comment.
 - Windows: never hard-code the Microsoft Pinyin toggle hotkey. `win/ime_hotkey.rs` reads it from `HKCU\Control Panel\Input Method\Hot Keys\00000010` (default Ctrl+Space).
 - Colours in `config.toml` are names, never RGB.
 - Slow work (UI Automation, pipes, `SendInput`) never runs on the Windows message thread, and the hook procedures stay trivial.
