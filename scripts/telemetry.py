@@ -5,8 +5,8 @@
 # ///
 """Summarises imetap's mode-error telemetry.
 
-Reads imetap-telemetry.log (and the rotated .old file) and prints, per onset class and per
-program, the number of typing onsets, mode errors and the error rate, then a histogram of the
+Reads imetap-telemetry.log (and the rotated .old file) and prints, per class of typing start and per
+program, the number of typing starts, mode errors and the error rate, then a histogram of the
 pause before the errors that came after a pause. On macOS it also counts the times the main thread
 was stuck.
 
@@ -40,7 +40,7 @@ PAUSE_BUCKETS = [
 
 @dataclass
 class Event:
-    kind: str  # "onset", "error" or "stall"
+    kind: str  # "typing_start", "error" or "stall"
     fields: dict[str, str]
 
 
@@ -60,29 +60,33 @@ def parse(path: Path) -> list[Event]:
     events = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         words = line.split()
-        if len(words) < 2 or words[1] not in ("onset", "error", "stall"):
+        if len(words) < 2:
+            continue
+        # Lines written before the rename say "onset".
+        kind = "typing_start" if words[1] == "onset" else words[1]
+        if kind not in ("typing_start", "error", "stall"):
             continue
         fields = dict(w.split("=", 1) for w in words[2:] if "=" in w)
-        events.append(Event(words[1], fields))
+        events.append(Event(kind, fields))
     return events
 
 
 def rate_table(title: str, key: str, events: list[Event], top: int) -> Table:
-    onsets = Counter(e.fields.get(key, "-") for e in events if e.kind == "onset")
+    starts = Counter(e.fields.get(key, "-") for e in events if e.kind == "typing_start")
     errors = Counter(e.fields.get(key, "-") for e in events if e.kind == "error")
     table = Table(title=title)
     table.add_column(key)
-    table.add_column("onsets", justify="right")
+    table.add_column("typing starts", justify="right")
     table.add_column("errors", justify="right")
     table.add_column("error rate", justify="right")
-    names = sorted(onsets.keys() | errors.keys(), key=lambda n: (-onsets[n], n))
+    names = sorted(starts.keys() | errors.keys(), key=lambda n: (-starts[n], n))
     for name in names[:top]:
-        rate = f"{errors[name] / onsets[name]:.1%}" if onsets[name] else "-"
-        table.add_row(name, str(onsets[name]), str(errors[name]), rate)
-    total_onsets, total_errors = sum(onsets.values()), sum(errors.values())
-    total_rate = f"{total_errors / total_onsets:.1%}" if total_onsets else "-"
+        rate = f"{errors[name] / starts[name]:.1%}" if starts[name] else "-"
+        table.add_row(name, str(starts[name]), str(errors[name]), rate)
+    total_starts, total_errors = sum(starts.values()), sum(errors.values())
+    total_rate = f"{total_errors / total_starts:.1%}" if total_starts else "-"
     table.add_section()
-    table.add_row("all", str(total_onsets), str(total_errors), total_rate)
+    table.add_row("all", str(total_starts), str(total_errors), total_rate)
     return table
 
 

@@ -39,7 +39,7 @@ use crate::debug;
 use crate::hud::ScreenRect;
 
 /// Size of the length before each message, in bytes.
-pub const LENGTH_LEN: usize = 4;
+pub const LENGTH_BYTES: usize = 4;
 /// Replies longer than this are an error. The server limit is 1 MiB.
 pub const MAX_REPLY_LEN: usize = 1 << 20;
 
@@ -76,7 +76,7 @@ pub fn socket_path() -> Result<PathBuf> {
 /// Reads one reply body: the length prefix, then that many bytes. `read_exact` fills the buffer
 /// from the platform's connection.
 pub fn read_reply(mut read_exact: impl FnMut(&mut [u8]) -> Result<()>) -> Result<Vec<u8>> {
-    let mut prefix = [0u8; LENGTH_LEN];
+    let mut prefix = [0u8; LENGTH_BYTES];
     read_exact(&mut prefix)?;
     let mut body = vec![0u8; parse_length(prefix)?];
     read_exact(&mut body)?;
@@ -163,14 +163,14 @@ pub fn set_mode_request(chinese: bool) -> Vec<u8> {
 }
 
 fn frame(json: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(LENGTH_LEN + json.len());
+    let mut out = Vec::with_capacity(LENGTH_BYTES + json.len());
     out.extend_from_slice(&(json.len() as u32).to_le_bytes());
     out.extend_from_slice(json);
     out
 }
 
 /// The size of the reply body that follows a length prefix.
-pub fn parse_length(prefix: [u8; LENGTH_LEN]) -> Result<usize> {
+pub fn parse_length(prefix: [u8; LENGTH_BYTES]) -> Result<usize> {
     let len = u32::from_le_bytes(prefix) as usize;
     if len > MAX_REPLY_LEN {
         bail!("Mingkuai reply is too large ({len} bytes)");

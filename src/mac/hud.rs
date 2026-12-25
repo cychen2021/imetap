@@ -10,7 +10,7 @@ use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString, ns_s
 
 use crate::config::HudConfig;
 use crate::hud::{
-    Appearance, BOTTOM_MARGIN, CARET_GAP, CORNER_RADIUS, HEIGHT, MINI_SCALE, STRIPE, ScreenRect,
+    Appearance, BOTTOM_MARGIN, CARET_GAP, CORNER_RADIUS, HEIGHT, STRIPE, ScreenRect, TAG_SCALE,
     WIDTH, place_at_caret,
 };
 use crate::state::{Color, Rgb, Snapshot};
@@ -24,7 +24,7 @@ const STATUS_WINDOW_LEVEL: isize = 25;
 pub const FADE_STEP_SECS: f64 = 1.0 / 60.0;
 
 pub struct Hud {
-    /// Points per logical pixel of the box: 1 for the box, `MINI_SCALE` for the tag.
+    /// Points per logical pixel of the box: 1 for the box, `TAG_SCALE` for the tag.
     scale: f64,
     panel: Retained<NSPanel>,
     glyph: Retained<NSTextField>,
@@ -39,7 +39,7 @@ pub struct Hud {
 }
 
 impl Hud {
-    /// The box, drawn at `scale` points per logical pixel: 1 for the box, `MINI_SCALE` for the tag.
+    /// The box, drawn at `scale` points per logical pixel: 1 for the box, `TAG_SCALE` for the tag.
     /// Retina screens need nothing more, since AppKit works in points.
     pub fn new(mtm: MainThreadMarker, scale: f64) -> Hud {
         let (width, height, stripe_width) = (
@@ -225,8 +225,8 @@ pub fn tag_origin(mtm: MainThreadMarker, caret: ScreenRect) -> Option<NSPoint> {
     let area = flip(screen.visibleFrame());
     let screen = flip(screen.frame());
     let (width, height) = (
-        (WIDTH as f64 * MINI_SCALE).round() as i32,
-        (HEIGHT as f64 * MINI_SCALE).round() as i32,
+        (WIDTH as f64 * TAG_SCALE).round() as i32,
+        (HEIGHT as f64 * TAG_SCALE).round() as i32,
     );
     let (x, y) = place_at_caret(caret, screen, area, width, height, CARET_GAP)?;
     Some(NSPoint::new(x as f64, primary_top - (y + height) as f64))

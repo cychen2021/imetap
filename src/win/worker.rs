@@ -49,8 +49,8 @@ pub enum Job {
     Show,
     /// Read the state for the reminder, which shows it.
     Remind,
-    /// Read the state for a typing key, a typing onset when `onset`.
-    Typed { onset: bool },
+    /// Read the state for a typing key, a typing start when `typing_start`.
+    Typed { typing_start: bool },
     /// The mode of Mingkuai changed inside Mingkuai. Read the state and show it if Mingkuai is the
     /// active input method.
     MingkuaiMode,
@@ -81,7 +81,7 @@ pub struct Outcome {
     pub mingkuai_mode: bool,
     /// The reminder is due.
     pub reminder: bool,
-    /// A typing key, and whether it is a typing onset.
+    /// A typing key, and whether it is a typing start.
     pub typed: Option<bool>,
     /// The foreground window when the state was read.
     pub window: isize,
@@ -117,7 +117,7 @@ pub fn spawn(
                 Job::Switched { label, .. } => label.clone(),
                 Job::Show => "show".to_string(),
                 Job::Remind => "remind".to_string(),
-                Job::Typed { onset } => format!("typed onset={onset}"),
+                Job::Typed { typing_start } => format!("typed typing_start={typing_start}"),
                 Job::MingkuaiMode => "mingkuai mode".to_string(),
                 Job::Probe => "probe".to_string(),
                 Job::Check => "check".to_string(),
@@ -148,7 +148,7 @@ pub fn spawn(
             let mingkuai_mode = matches!(job, Job::MingkuaiMode);
             let reminder = matches!(job, Job::Remind);
             let typed = match job {
-                Job::Typed { onset } => Some(onset),
+                Job::Typed { typing_start } => Some(typing_start),
                 _ => None,
             };
             let mut settle = false;

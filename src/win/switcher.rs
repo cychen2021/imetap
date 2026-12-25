@@ -18,7 +18,7 @@ use crate::debug;
 use crate::input::hold::{HeldKey, TAP_HOLD_MS};
 use crate::input::retype::Letters;
 use crate::state::Ime;
-use crate::telemetry::{self, Context, Event, OnsetContext};
+use crate::telemetry::{self, Context, Event, TypingStartContext};
 
 /// How long the switcher waits after a toggle before releasing the held-back keys, for the input
 /// method to apply it.
@@ -88,8 +88,8 @@ pub fn spawn(jobs: Sender<Job>, main: isize) {
     thread::spawn(move || {
         init_com();
         let engine = Engine::new();
-        // The context of the last onset, for the error that may follow it.
-        let mut last_onset = OnsetContext::default();
+        // The context of the last typing start, for the error that may follow it.
+        let mut last_typing_start = TypingStartContext::default();
         let post = |message: u32| {
             // SAFETY: posting to the main window handle, which outlives the switcher.
             unsafe { PostMessageW(Some(HWND(main as *mut _)), message, WPARAM(0), LPARAM(0)).ok() };
@@ -109,7 +109,7 @@ pub fn spawn(jobs: Sender<Job>, main: isize) {
                 }
                 Action::Telemetry(event, window) => {
                     debug::timed("action telemetry", || {
-                        log_telemetry(&engine, &mut last_onset, event, window)
+                        log_telemetry(&engine, &mut last_typing_start, event, window)
                     });
                     continue;
                 }
@@ -157,16 +157,21 @@ pub fn spawn(jobs: Sender<Job>, main: isize) {
     });
 }
 
-/// Appends the line of a telemetry event. An onset gets the context read now, and an error the
-/// context of its onset.
-fn log_telemetry(engine: &Engine, last_onset: &mut OnsetContext, event: Event, window: isize) {
+/// Appends the line of a telemetry event. A typing start gets the context read now, and an error
+/// the context of its typing start.
+fn log_telemetry(
+    engine: &Engine,
+    last_typing_start: &mut TypingStartContext,
+    event: Event,
+    window: isize,
+) {
     // The mode is read now. That is still before any toggle that followed the event, since the
     // switcher takes its actions in order.
     let read = || Context {
         exe: ime::window_exe(window),
         snapshot: engine.snapshot(),
     };
-    let context = last_onset.of(&event, read);
+    let context = last_typing_start.of(&event, read);
     if let Err(e) = telemetry::file::append(&telemetry::line(&event, &context)) {
         eprintln!("imetap: {e:#}");
     }

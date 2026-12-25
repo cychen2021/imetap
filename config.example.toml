@@ -50,7 +50,7 @@ on_typing_start = false
 typing_pause_secs = 300
 # The window switch showing and the reminder wait for the next key you type in that window, and are
 # dropped when you leave the window first, so passing through windows shows nothing. Hotkeys, Ctrl
-# taps and typing onsets still show at once.
+# taps and typing starts still show at once.
 wait_for_typing = false
 # How long it stays fully visible, in milliseconds.
 duration_ms = 1500

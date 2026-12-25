@@ -27,9 +27,9 @@ use crate::config::Config;
 use crate::hud::reminder::{Reminder, now_ms};
 use crate::ime_state::{HoldHint, Platform};
 use crate::input::hold::HeldKey;
-use crate::input::onset::{HudOnset, Press};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
+use crate::input::typing_start::{HudTypingStart, Press};
 use crate::telemetry::{self, Telemetry};
 
 /// Shift, Ctrl, Alt and Win, either side.
@@ -68,8 +68,8 @@ thread_local! {
     /// The letters typed since the last break, which a double tap retypes. Never logged.
     pub static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
     pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
-    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_start`).
-    static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
+    /// `None` unless the HUD shows on typing starts (`hud.on_typing_start`).
+    static HUD_TYPING_START: RefCell<Option<HudTypingStart>> = const { RefCell::new(None) };
     /// A passive showing waits for the next typing key (`hud.wait_for_typing`). The window sets it after
     /// each reading.
     pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
@@ -110,11 +110,11 @@ impl Hooks {
             let wait_for_text = config.hud.wait_for_text_field && config.hud.on_window_switch;
             // Telemetry needs them too.
             let telemetry = config.telemetry.enabled;
-            let onset = config.hud.enabled && config.hud.on_typing_start;
-            if onset {
+            let typing_start = config.hud.enabled && config.hud.on_typing_start;
+            if typing_start {
                 let now = GetTickCount() as u64;
-                HUD_ONSET.with(|o| {
-                    *o.borrow_mut() = Some(HudOnset::new(config.hud.typing_pause_secs, now));
+                HUD_TYPING_START.with(|o| {
+                    *o.borrow_mut() = Some(HudTypingStart::new(config.hud.typing_pause_secs, now));
                 });
             }
             let waits = config.hud.enabled && config.hud.wait_for_typing;
@@ -127,7 +127,7 @@ impl Hooks {
                 || config.reminder.enabled
                 || wait_for_text
                 || telemetry
-                || onset
+                || typing_start
                 || waits
             {
                 keyboard =
@@ -199,11 +199,11 @@ fn typed(vk: u32, scan: u32, message: u32) -> Option<Typed> {
         WM_KEYDOWN | WM_SYSKEYDOWN if modifier => Some(Typed::Modifier { down: true }),
         WM_KEYUP | WM_SYSKEYUP if modifier => Some(Typed::Modifier { down: false }),
         // With Alt held, a key comes as WM_SYSKEYDOWN.
-        WM_SYSKEYDOWN => Some(Typed::Break),
+        WM_SYSKEYDOWN => Some(Typed::Other),
         WM_KEYDOWN => Some(match vk {
             0x41..=0x5A => Typed::Letter(Letter { vk, scan }),
             VK_BACK => Typed::Backspace,
-            _ => Typed::Break,
+            _ => Typed::Other,
         }),
         _ => None,
     }
@@ -237,23 +237,23 @@ fn telemetry(update: impl FnOnce(&mut Telemetry) -> Option<telemetry::Event>) {
     }
 }
 
-/// Feeds the typing onsets of the HUD, when they are on. Returns true for an onset that shows the
-/// HUD.
-fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
-    HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update))
+/// Feeds the typing starts of the HUD, when they are on. Returns true for a typing start that shows
+/// the HUD.
+fn hud_typing_start(update: impl FnOnce(&mut HudTypingStart) -> bool) -> bool {
+    HUD_TYPING_START.with(|o| o.borrow_mut().as_mut().is_some_and(update))
 }
 
-/// Handles a key press for the HUD: a typing onset (`hud.on_typing_start`), or a typing key while
+/// Handles a key press for the HUD: a typing start (`hud.on_typing_start`), or a typing key while
 /// a showing waits for one (`hud.wait_for_typing`), asks the window to read the state, once for both.
 fn hud_key(vk: u32, now: u64) {
     let pending = HUD_PENDING.with(Cell::get);
-    if !pending && HUD_ONSET.with(|o| o.borrow().is_none()) {
+    if !pending && HUD_TYPING_START.with(|o| o.borrow().is_none()) {
         return;
     }
     let press = hud_press(vk);
-    let onset = hud_onset(|o| o.key(press, now));
+    let typing_start = hud_typing_start(|o| o.key(press, now));
     let typed = press == Press::Typing && pending;
-    if onset || typed {
+    if typing_start || typed {
         // Further keys need not ask until the window has read the state.
         HUD_PENDING.with(|p| p.set(false));
         let hwnd = MAIN.with(Cell::get);
@@ -262,7 +262,7 @@ fn hud_key(vk: u32, now: u64) {
             PostMessageW(
                 Some(HWND(hwnd as *mut _)),
                 WM_TYPED,
-                WPARAM(onset as usize),
+                WPARAM(typing_start as usize),
                 LPARAM(0),
             )
             .ok()
@@ -270,7 +270,7 @@ fn hud_key(vk: u32, now: u64) {
     }
 }
 
-/// Sorts a key press for the typing onsets of the HUD. A key that types a character is typing,
+/// Sorts a key press for the typing starts of the HUD. A key that types a character is typing,
 /// unless Ctrl, Alt or Win makes it a shortcut.
 fn hud_press(vk: u32) -> Press {
     let printable = matches!(
@@ -448,7 +448,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 t.mouse(info.time as u64);
                 None
             });
-            hud_onset(|o| {
+            hud_typing_start(|o| {
                 o.mouse(info.time as u64);
                 false
             });
@@ -473,7 +473,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 t.click(info.time as u64);
                 None
             });
-            hud_onset(|o| {
+            hud_typing_start(|o| {
                 o.click(info.time as u64);
                 false
             });

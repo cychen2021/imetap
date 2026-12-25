@@ -18,13 +18,13 @@ On macOS, Chromium browsers (Edge, Chrome), Electron apps (VS Code) and Firefox 
 
 **VS Code needs a setting for the tag.** By default VS Code types through EditContext, and tells Accessibility only the line of its cursor, so the tag goes to the start of that line. Add `"editor.editContext": false` to its `settings.json` (in VS Code and VS Code - Insiders alike). VS Code then types through a hidden text area that follows the cursor, and the tag goes to the cursor. Settings Sync carries the setting to your other machines, unless `settingsSync.ignoredSettings` lists it.
 
-## Typing onsets
+## Typing starts
 
 With `hud.on_typing_start = true`, the HUD also shows on the first key that types a character after a pause of at least `hud.typing_pause_secs` seconds (300 by default) without a key, or after a click, when the state differs from the one the HUD last showed. A key with Ctrl, Alt, Win, Command or Option held is a shortcut and does not count, and Shift and the other modifiers alone do not end the pause. So it catches a change that showed nothing, for example with `hud.on_window_switch = false`, and stays silent while the state is the one you last saw. The key is never delayed or swallowed: the HUD shows alongside it. It applies to both `hud.position` values.
 
 ## Waiting for typing
 
-With `hud.wait_for_typing = true`, the passive showings, the window switch showing and the reminder, do not show right away. They wait for the next key that types a character in the window where they came up, and show with it, with no pause needed. If the focus leaves that window first, the showing is dropped, so passing through windows without typing shows nothing, and coming back to a window in the state you last saw shows nothing either. On macOS the window is the frontmost application, since macOS tells of no window changes inside one. The showings you ask for (hotkeys, double and triple Ctrl taps, the tray or menu bar icon) and the typing onsets still show at once, and a waiting showing and a typing onset on the same key show once. It applies to both `hud.position` values.
+With `hud.wait_for_typing = true`, the passive showings, the window switch showing and the reminder, do not show right away. They wait for the next key that types a character in the window where they came up, and show with it, with no pause needed. If the focus leaves that window first, the showing is dropped, so passing through windows without typing shows nothing, and coming back to a window in the state you last saw shows nothing either. On macOS the window is the frontmost application, since macOS tells of no window changes inside one. The showings you ask for (hotkeys, double and triple Ctrl taps, the tray or menu bar icon) and the typing starts still show at once, and a waiting showing and a typing start on the same key show once. It applies to both `hud.position` values.
 
 ## Input state per process
 
@@ -60,7 +60,7 @@ On Windows, the system setting "Let me use a different input method for each app
 
 On macOS, the input source is one for the whole system, unless "Automatically switch to a document's input source" is on in the Input Sources settings, which makes each document keep its own. `platform_default` leaves either behaviour alone, and Mingkuai's mode lives in its server, so it is the same everywhere. `global` and `per_process` act when another app comes to the front. `per_window` and `persist_per_window` also follow the focused window inside an app, through Accessibility. The bundle id is tried as well as the executable name when a rule matches. Restores select the input source, and set Mingkuai's mode over its socket.
 
-The keys you type while imetap puts a state back are held and replayed once it is in place, so the first key lands in the right state. On Windows they are held for 2.5 seconds at most. If the restore takes longer and you have started typing, imetap drops what is left of it and shows the HUD with the reason, so that the mode does not change in the middle of a word. The HUD shows the state after the restore, and the window switch showing and quiet mode compare against it. What imetap restores is not a switch of yours: it is not retyped by a double tap and not counted in the telemetry.
+The keys you type while imetap puts a state back are held and replayed once it is in place, so the first key lands in the right state. On Windows they are held for 2.5 seconds at most. If the restore takes longer and you have started typing, imetap drops what is left of it and shows the HUD with the reason, so that the mode does not change in the middle of a word. The HUD shows the state after the restore, and the window switch showing and the typing start showing compare against it. What imetap restores is not a switch of yours: it is not retyped by a double tap and not counted in the telemetry.
 
 ## Mingkuai
 

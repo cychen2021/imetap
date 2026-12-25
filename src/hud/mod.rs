@@ -23,7 +23,7 @@ pub const BOTTOM_MARGIN: i32 = 48;
 /// The size of the tag that `hud.position = "caret"` shows at the caret, against the box: 54 by 23
 /// logical pixels, with the same layout. Big enough to read at a glance, small enough to sit under
 /// a line of text without covering the next words.
-pub const MINI_SCALE: f64 = 0.225;
+pub const TAG_SCALE: f64 = 0.225;
 /// Gap between the caret and the tag, in logical pixels before scaling.
 pub const CARET_GAP: i32 = 4;
 

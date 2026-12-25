@@ -23,15 +23,15 @@ use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
 use crate::hud::reminder::{Reminder, now_ms};
-use crate::hud::{MINI_SCALE, ScreenRect, wezterm};
+use crate::hud::{ScreenRect, TAG_SCALE, wezterm};
 use crate::ime_state::{
     FocusKey, HoldHint, ImeState, Plan, Platform, Policy, Scope, Target, restore_error,
 };
 use crate::input::retype::Letters;
 use crate::input::tap::TapDetector;
 use crate::protocol::mingkuai as mingkuai_wire;
-use crate::state::{HudRule, Ime, Reading, Snapshot};
-use crate::telemetry::{self, Context, Event, OnsetContext};
+use crate::state::{Ime, Reading, Snapshot, WhenToShow};
+use crate::telemetry::{self, Context, Event, TypingStartContext};
 
 /// How long input-source and focus notifications may settle before the state is read.
 const DEBOUNCE_SECS: f64 = 0.25;
@@ -63,10 +63,10 @@ struct State {
     tag: Hud,
     status_item: Retained<NSStatusItem>,
     /// When the HUD shows, with the last state read.
-    rule: HudRule,
+    when_to_show: WhenToShow,
     probe_timer: Option<Timer>,
-    /// The id and context of the last telemetry onset, which its mode error is tagged with.
-    last_onset: OnsetContext,
+    /// The id and context of the last telemetry typing start, which its mode error is tagged with.
+    last_typing_start: TypingStartContext,
     /// `None` when imetap never acts on a focus change.
     ime_state: Option<ImeState>,
     /// `ime_state.startup`.
@@ -126,7 +126,9 @@ pub fn run(config: Config) -> Result<()> {
     hooks::set_retype_pause(config.tap.retype_pause_ms);
     hooks::set_telemetry(config.telemetry.enabled, config.reminder.idle_secs);
     let hud = &config.hud;
-    hooks::set_hud_onset((hud.enabled && hud.on_typing_start).then_some(hud.typing_pause_secs));
+    hooks::set_hud_typing_start(
+        (hud.enabled && hud.on_typing_start).then_some(hud.typing_pause_secs),
+    );
     let r = &config.reminder;
     if r.enabled {
         let reminder = Reminder::new(r.mode, r.idle_secs, r.dwell_secs, now_ms());
@@ -135,8 +137,8 @@ pub fn run(config: Config) -> Result<()> {
 
     let status_item = tray::make_status_item(mtm, config.tray.lang_indicator);
     let hud = Hud::new(mtm, 1.0);
-    let tag = Hud::new(mtm, MINI_SCALE);
-    let rule = HudRule::new(config.hud.on_window_switch, config.hud.wait_for_typing);
+    let tag = Hud::new(mtm, TAG_SCALE);
+    let when_to_show = WhenToShow::new(config.hud.on_window_switch, config.hud.wait_for_typing);
     // Checked when the file was loaded.
     let settings = config.ime_state(Platform::CURRENT)?;
     PER_WINDOW.set(
@@ -156,9 +158,9 @@ pub fn run(config: Config) -> Result<()> {
             hud,
             tag,
             status_item,
-            rule,
+            when_to_show,
             probe_timer: None,
-            last_onset: OnsetContext::default(),
+            last_typing_start: TypingStartContext::default(),
             ime_state,
             startup,
         })
@@ -249,11 +251,11 @@ fn act(action: Action) {
 /// Hands a reading of the state to the HUD rule, and shows "E" in the menu bar icon while the state
 /// is English (unless the language indicator is off). Returns whether the HUD shows.
 fn read_state(state: &mut State, snapshot: Snapshot, reading: Reading) -> bool {
-    let was_english = state.rule.last().map(is_english);
+    let was_english = state.when_to_show.last().map(is_english);
     // macOS tells of no window changes inside an app, so a pending showing belongs to the app.
-    state.rule.focus(ffi::frontmost_pid());
-    let decision = state.rule.read(snapshot, reading);
-    HUD_PENDING.with(|p| p.set(state.rule.pending()));
+    state.when_to_show.focus(ffi::frontmost_pid());
+    let decision = state.when_to_show.read(snapshot, reading);
+    HUD_PENDING.with(|p| p.set(state.when_to_show.pending()));
     let english = is_english(snapshot);
     if state.config.tray.lang_indicator && was_english != Some(english) {
         tray::show_lang(&state.status_item, state.mtm, english);
@@ -451,10 +453,11 @@ fn spawn_mingkuai_watcher() {
     });
 }
 
-/// Runs on the main thread after a typing key that may show the HUD: a typing onset
-/// (`hud.on_typing_start`) when `onset`, or a key while a showing waits for one (`hud.wait_for_typing`).
-pub fn typed_key(onset: bool) {
-    probe(Reading::Typed { onset });
+/// Runs on the main thread after a typing key that may show the HUD: a typing start
+/// (`hud.on_typing_start`) when `typing_start`, or a key while a showing waits for one
+/// (`hud.wait_for_typing`).
+pub fn typed_key(typing_start: bool) {
+    probe(Reading::Typed { typing_start });
 }
 
 /// Runs on the main thread after the mode of Mingkuai changed. Shows the HUD if Mingkuai is the
@@ -597,8 +600,8 @@ fn reload_signal() {
     }
 }
 
-/// Appends the line of a telemetry event. An onset gets the context read now, and an error the
-/// context of its onset.
+/// Appends the line of a telemetry event. A typing start gets the context read now, and an error
+/// the context of its typing start.
 pub fn log_telemetry(event: Event) {
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else {
@@ -606,7 +609,7 @@ pub fn log_telemetry(event: Event) {
         };
         let Some(state) = s.as_mut() else { return };
         let engine = &state.engine;
-        let context = state.last_onset.of(&event, || Context {
+        let context = state.last_typing_start.of(&event, || Context {
             exe: ffi::frontmost_exe(),
             snapshot: engine.snapshot(),
         });

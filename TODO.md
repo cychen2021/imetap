@@ -42,7 +42,7 @@ Run `imetap config set hud.on_typing_start true` and `imetap config set hud.typi
 - [x] A click into a text field, then a letter, shows it at once.
 - [x] Shift before a capital letter does not cut the pause short. Command, Control or Option with a letter does not show it.
 - [x] Switching apps with Command+Tab and typing at once shows the HUD once, not twice.
-- [x] With `hud.position = "caret"` the onset showing is the tag at the caret.
+- [x] With `hud.position = "caret"` the typing start showing is the tag at the caret.
 
 ### `hud.wait_for_typing`
 
@@ -52,7 +52,7 @@ Run `imetap config set hud.wait_for_typing true`, give two apps different input 
 - [x] Switching to the other app and back without typing shows nothing, and typing then shows nothing either.
 - [x] The reminder waits for typing the same way.
 - [x] Hotkeys and Ctrl double and triple taps show at once, and a waiting showing is not shown again after them.
-- [ ] With `hud.on_typing_start` on, a waiting showing and an onset on the same letter show once.
+- [ ] With `hud.on_typing_start` on, a waiting showing and a typing start on the same letter show once.
 
 ### `[ime_state]`
 

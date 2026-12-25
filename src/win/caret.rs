@@ -42,7 +42,7 @@ use windows::core::Interface;
 
 use super::{ime, mingkuai};
 use crate::debug;
-use crate::hud::{CARET_GAP, HEIGHT, MINI_SCALE, ScreenRect, WIDTH, place_at_caret, wezterm};
+use crate::hud::{CARET_GAP, HEIGHT, ScreenRect, TAG_SCALE, WIDTH, place_at_caret, wezterm};
 
 /// Where the tag goes, in physical pixels, and the DPI of its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub struct TagPlace {
 /// The size of the tag in physical pixels on a monitor of `dpi`, and the pixels per logical pixel
 /// of the box it is drawn from.
 pub fn tag_size(dpi: u32) -> (i32, i32, f32) {
-    let scale = MINI_SCALE * dpi as f64 / 96.0;
+    let scale = TAG_SCALE * dpi as f64 / 96.0;
     let px = |v: i32| (v as f64 * scale).round() as i32;
     (px(WIDTH), px(HEIGHT), scale as f32)
 }
@@ -141,7 +141,7 @@ fn place_for(caret: ScreenRect, source: &'static str) -> Option<TagPlace> {
         };
         let (screen, area) = (rect(info.rcMonitor), rect(info.rcWork));
         let (width, height, scale) = tag_size(dpi);
-        let gap = (CARET_GAP as f32 * scale / MINI_SCALE as f32).round() as i32;
+        let gap = (CARET_GAP as f32 * scale / TAG_SCALE as f32).round() as i32;
         let (x, y) = place_at_caret(caret, screen, area, width, height, gap)?;
         Some(TagPlace { x, y, dpi, source })
     }

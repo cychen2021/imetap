@@ -17,9 +17,9 @@ use super::watchdog;
 use crate::debug;
 use crate::hud::reminder::now_ms;
 use crate::input::hold::{KeyHold, Reason};
-use crate::input::onset::{HudOnset, Press};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
+use crate::input::typing_start::{HudTypingStart, Press};
 use crate::telemetry::{self, Telemetry};
 
 const KEYCODE_CTRL_LEFT: i64 = 59;
@@ -125,9 +125,9 @@ thread_local! {
     /// `None` when telemetry is off. It is fed with the wall clock of `now_ms`, since the clock
     /// of the tap's events is not documented.
     static TELEMETRY: RefCell<Option<Telemetry>> = const { RefCell::new(None) };
-    /// `None` unless the HUD shows on typing onsets (`hud.on_typing_start`). On the clock of
+    /// `None` unless the HUD shows on typing starts (`hud.on_typing_start`). On the clock of
     /// `now_ms`, like telemetry.
-    static HUD_ONSET: RefCell<Option<HudOnset>> = const { RefCell::new(None) };
+    static HUD_TYPING_START: RefCell<Option<HudTypingStart>> = const { RefCell::new(None) };
     /// A passive showing waits for the next typing key (`hud.wait_for_typing`). The main thread sets it
     /// after each reading.
     pub static HUD_PENDING: Cell<bool> = const { Cell::new(false) };
@@ -240,13 +240,13 @@ fn on_event(event: &TapEvent) -> bool {
                 let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
                 retype(|r| {
                     r.tap(tap, now);
-                    r.key(Typed::Break, now);
+                    r.key(Typed::Other, now);
                 });
                 telemetry(|t| t.key(telemetry::Key::Other, now_ms()));
                 on_tap(tap);
             }
             // Shift, Ctrl, Option, Command and Caps Lock type nothing alone.
-            hud_onset(|o| o.key(Press::Modifier, now_ms()));
+            hud_typing_start(|o| o.key(Press::Modifier, now_ms()));
             let modifiers = ffi::FLAG_SHIFT | ffi::FLAG_CONTROL | ffi::FLAG_ALT | ffi::FLAG_COMMAND;
             if flags & modifiers == 0 && HOLD_ARMED.with(|a| a.replace(false)) {
                 begin_hold();
@@ -306,7 +306,7 @@ fn on_event(event: &TapEvent) -> bool {
                 t.click(now_ms());
                 None
             });
-            hud_onset(|o| {
+            hud_typing_start(|o| {
                 o.click(now_ms());
                 false
             });
@@ -348,7 +348,7 @@ fn system_key(code: i64, flags: u64) -> bool {
 /// Sorts a key press for the run of letters to retype.
 fn typed(code: i64, flags: u64) -> Typed {
     if flags & (ffi::FLAG_SHIFT | ffi::FLAG_ALT | ffi::FLAG_COMMAND) != 0 {
-        Typed::Break
+        Typed::Other
     } else if LETTER_KEYCODES.contains(&code) {
         Typed::Letter(Letter {
             vk: code as u32,
@@ -357,7 +357,7 @@ fn typed(code: i64, flags: u64) -> Typed {
     } else if code == KEYCODE_DELETE {
         Typed::Backspace
     } else {
-        Typed::Break
+        Typed::Other
     }
 }
 
@@ -383,7 +383,7 @@ pub fn focus_changed() {
     });
 }
 
-/// Sorts a key press for the typing onsets of the HUD. A key that types a character is typing,
+/// Sorts a key press for the typing starts of the HUD. A key that types a character is typing,
 /// unless Command, Control or Option makes it a shortcut.
 fn hud_press(code: i64, flags: u64) -> Press {
     let printable = ((0..=50).contains(&code) && code != KEYCODE_RETURN && code != KEYCODE_TAB)
@@ -395,32 +395,33 @@ fn hud_press(code: i64, flags: u64) -> Press {
     }
 }
 
-/// Feeds the typing onsets of the HUD, when they are on. Returns true for an onset that shows the
-/// HUD.
-fn hud_onset(update: impl FnOnce(&mut HudOnset) -> bool) -> bool {
-    HUD_ONSET.with(|o| o.borrow_mut().as_mut().is_some_and(update))
+/// Feeds the typing starts of the HUD, when they are on. Returns true for a typing start that shows
+/// the HUD.
+fn hud_typing_start(update: impl FnOnce(&mut HudTypingStart) -> bool) -> bool {
+    HUD_TYPING_START.with(|o| o.borrow_mut().as_mut().is_some_and(update))
 }
 
-/// Handles a key press for the HUD: a typing onset (`hud.on_typing_start`), or a typing key while
+/// Handles a key press for the HUD: a typing start (`hud.on_typing_start`), or a typing key while
 /// a showing waits for one (`hud.wait_for_typing`), reads the state once the tap callback returns, once for
 /// both.
 fn hud_key(code: i64, flags: u64) {
     let pending = HUD_PENDING.with(Cell::get);
-    if !pending && HUD_ONSET.with(|o| o.borrow().is_none()) {
+    if !pending && HUD_TYPING_START.with(|o| o.borrow().is_none()) {
         return;
     }
     let press = hud_press(code, flags);
-    let onset = hud_onset(|o| o.key(press, now_ms()));
-    if onset || (press == Press::Typing && pending) {
+    let typing_start = hud_typing_start(|o| o.key(press, now_ms()));
+    if typing_start || (press == Press::Typing && pending) {
         // Further keys need not ask until the main thread has read the state.
         HUD_PENDING.with(|p| p.set(false));
-        ffi::run_on_main(move || typed_key(onset));
+        ffi::run_on_main(move || typed_key(typing_start));
     }
 }
 
-/// Turns the typing onsets of the HUD on with a pause of `pause_secs`, or off with `None`.
-pub fn set_hud_onset(pause_secs: Option<u64>) {
-    HUD_ONSET.with(|o| *o.borrow_mut() = pause_secs.map(|secs| HudOnset::new(secs, now_ms())));
+/// Turns the typing starts of the HUD on with a pause of `pause_secs`, or off with `None`.
+pub fn set_hud_typing_start(pause_secs: Option<u64>) {
+    HUD_TYPING_START
+        .with(|o| *o.borrow_mut() = pause_secs.map(|secs| HudTypingStart::new(secs, now_ms())));
 }
 
 /// Sorts a key press for telemetry. A letter with Command, Control or Option held is a shortcut,

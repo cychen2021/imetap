@@ -42,7 +42,7 @@ use crate::hud::reminder::{Reminder, now_ms};
 use crate::ime_state::{Platform, Scope};
 use crate::input::tap::{Tap, TapDetector};
 use crate::protocol::mingkuai as mingkuai_wire;
-use crate::state::{HudRule, Reading, Snapshot};
+use crate::state::{Reading, Snapshot, WhenToShow};
 use crate::telemetry::Event;
 
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -73,7 +73,7 @@ const WM_MINGKUAI: u32 = WM_APP + 9;
 pub const WM_TELEMETRY: u32 = WM_APP + 10;
 /// From the worker: where the tag goes for a showing, in `App::located`.
 pub const WM_LOCATED: u32 = WM_APP + 11;
-/// From the hooks: a typing key that may show the HUD, a typing onset (`hud.on_typing_start`) when
+/// From the hooks: a typing key that may show the HUD, a typing start (`hud.on_typing_start`) when
 /// `wparam` is 1, or a key while a showing waits (`hud.wait_for_typing`).
 pub const WM_TYPED: u32 = WM_APP + 12;
 
@@ -96,7 +96,7 @@ struct App {
     outcomes: Arc<Mutex<VecDeque<Outcome>>>,
     located: Arc<Mutex<VecDeque<Located>>>,
     /// When the HUD shows, with the last state read.
-    rule: HudRule,
+    when_to_show: WhenToShow,
     tray_icon: Option<HICON>,
 }
 
@@ -124,7 +124,7 @@ pub fn run(config: Config) -> Result<()> {
 
     let hud = Hud::new(Kind::Box)?;
     let tag = Hud::new(Kind::Tag)?;
-    let rule = HudRule::new(config.hud.on_window_switch, config.hud.wait_for_typing);
+    let when_to_show = WhenToShow::new(config.hud.on_window_switch, config.hud.wait_for_typing);
     // SAFETY: asks for the handle of the running executable, which stays loaded.
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
     let hwnd = create_window(instance)?;
@@ -185,7 +185,7 @@ pub fn run(config: Config) -> Result<()> {
             jobs,
             outcomes,
             located,
-            rule,
+            when_to_show,
             tray_icon: None,
         })
     });
@@ -344,8 +344,8 @@ fn on_outcomes(hwnd: HWND) {
                 Reading::MingkuaiMode
             } else if outcome.reminder {
                 Reading::Reminder
-            } else if let Some(onset) = outcome.typed {
-                Reading::Typed { onset }
+            } else if let Some(typing_start) = outcome.typed {
+                Reading::Typed { typing_start }
             } else if wait {
                 // While the focus is outside a text field, key presses and clicks ask again.
                 WAIT_FOR_TEXT.with(|w| w.set(!outcome.text_focus));
@@ -355,9 +355,9 @@ fn on_outcomes(hwnd: HWND) {
             } else {
                 Reading::Changed { text_field: None }
             };
-            app.rule.focus(outcome.window as u64);
-            let decision = app.rule.read(snapshot, reading);
-            HUD_PENDING.with(|p| p.set(app.rule.pending()));
+            app.when_to_show.focus(outcome.window as u64);
+            let decision = app.when_to_show.read(snapshot, reading);
+            HUD_PENDING.with(|p| p.set(app.when_to_show.pending()));
             debug::log(|| format!("outcome {reading:?} snapshot={snapshot:?} -> {decision:?}"));
             if decision.show && app.config.hud.enabled {
                 show_hud(app, snapshot, outcome.window);
@@ -423,7 +423,7 @@ unsafe extern "system" fn window_proc(
     }
     // At login this tool may start before the taskbar exists. The icon is added again when it appears.
     if message != 0 && message == TASKBAR_CREATED.with(Cell::get) {
-        let last = APP.with(|a| a.borrow().as_ref().and_then(|app| app.rule.last()));
+        let last = APP.with(|a| a.borrow().as_ref().and_then(|app| app.when_to_show.last()));
         update_tray(hwnd, last, true);
         return LRESULT(0);
     }
@@ -533,7 +533,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_TYPED => {
             send(Job::Typed {
-                onset: wparam.0 == 1,
+                typing_start: wparam.0 == 1,
             });
             LRESULT(0)
         }

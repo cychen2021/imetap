@@ -290,7 +290,7 @@ impl fmt::Display for Snapshot {
     }
 }
 
-/// What made imetap read the state, for [`HudRule::read`].
+/// What made imetap read the state, for [`WhenToShow::read`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
     /// The user asked to see it: a hotkey, a double or triple tap, or the menu bar or tray icon.
@@ -302,12 +302,13 @@ pub enum Reading {
     Changed { text_field: Option<bool> },
     /// Mingkuai reported a new mode.
     MingkuaiMode,
-    /// A key that types, which is a typing onset (`hud.on_typing_start`) when `onset`. It comes
-    /// for an onset, and for any typing key while a showing is pending (`hud.wait_for_typing`).
-    Typed { onset: bool },
+    /// A key that types, which is a typing start (`hud.on_typing_start`) when `typing_start`. It
+    /// comes for a typing start, and for any typing key while a showing is pending
+    /// (`hud.wait_for_typing`).
+    Typed { typing_start: bool },
 }
 
-/// What [`HudRule::read`] decided.
+/// What [`WhenToShow::read`] decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decision {
     /// The state differs from the last one read, so the tray icon must follow.
@@ -320,7 +321,7 @@ pub struct Decision {
 /// last time the focus was in a text field, and with `hud.wait_for_typing` the window where a passive showing
 /// waits for typing.
 #[derive(Debug, Default)]
-pub struct HudRule {
+pub struct WhenToShow {
     /// Show the HUD when the state changes without being asked (`hud.on_window_switch`).
     on_window_switch: bool,
     /// Passive showings wait for typing (`hud.wait_for_typing`).
@@ -338,17 +339,17 @@ pub struct HudRule {
     /// showing of a later one was dropped.
     seen: Option<Snapshot>,
     last_text: Option<Snapshot>,
-    /// The state the HUD last showed, which a typing onset compares with.
+    /// The state the HUD last showed, which a typing start compares with.
     shown: Option<Snapshot>,
 }
 
-impl HudRule {
+impl WhenToShow {
     /// The rule with `hud.on_window_switch` and `hud.wait_for_typing`.
-    pub fn new(on_window_switch: bool, wait_for_typing: bool) -> HudRule {
-        HudRule {
+    pub fn new(on_window_switch: bool, wait_for_typing: bool) -> WhenToShow {
+        WhenToShow {
             on_window_switch,
             wait_for_typing,
-            ..HudRule::default()
+            ..WhenToShow::default()
         }
     }
 
@@ -384,7 +385,7 @@ impl HudRule {
     ///   no change. Inside one, the HUD shows when the state differs from the last text field.
     /// - A new mode of Mingkuai: it shows when Mingkuai is the active input method and the state
     ///   changed.
-    /// - A typing key: a showing pending for the window shows. A typing onset shows too, when the
+    /// - A typing key: a showing pending for the window shows. A typing start shows too, when the
     ///   state differs from the one the HUD last showed. Both on one key show once.
     ///
     /// With `hud.wait_for_typing`, the passive showings (a change and the reminder) do not show but become
@@ -418,9 +419,9 @@ impl HudRule {
                 due && self.on_window_switch
             }
             Reading::MingkuaiMode => changed && now.ime == Ime::Mingkuai,
-            Reading::Typed { onset } => {
+            Reading::Typed { typing_start } => {
                 let due = self.pending.take().is_some();
-                let show = due || (onset && self.shown != Some(now));
+                let show = due || (typing_start && self.shown != Some(now));
                 // Typing goes into a text field, and its state now shows, so a window switch
                 // reading of the same field that is still on its way shows nothing more.
                 if show {
@@ -481,66 +482,66 @@ mod tests {
         let zh = Snapshot::new(Ime::Doubao, Some(true));
         let en = Snapshot::new(Ime::Us, None);
         let changed = Reading::Changed { text_field: None };
-        let mut rule = HudRule::new(true, false);
+        let mut when = WhenToShow::new(true, false);
         // The first reading is no change worth showing, but asking always shows.
         assert_eq!(
-            rule.read(zh, changed),
+            when.read(zh, changed),
             Decision {
                 changed: true,
                 show: false
             }
         );
         assert_eq!(
-            rule.read(zh, changed),
+            when.read(zh, changed),
             Decision {
                 changed: false,
                 show: false
             }
         );
         assert_eq!(
-            rule.read(zh, Reading::Asked),
+            when.read(zh, Reading::Asked),
             Decision {
                 changed: false,
                 show: true
             }
         );
         assert_eq!(
-            rule.read(en, changed),
+            when.read(en, changed),
             Decision {
                 changed: true,
                 show: true
             }
         );
         // With `on_window_switch` off, only asking shows.
-        let mut rule = HudRule::new(false, false);
-        rule.read(zh, changed);
-        assert!(!rule.read(en, changed).show);
-        assert!(rule.read(en, Reading::Asked).show);
+        let mut when = WhenToShow::new(false, false);
+        when.read(zh, changed);
+        assert!(!when.read(en, changed).show);
+        assert!(when.read(en, Reading::Asked).show);
         // A new mode of Mingkuai shows only while Mingkuai is active and the state changed.
         let mk_zh = Snapshot::new(Ime::Mingkuai, Some(true));
         let mk_en = Snapshot::new(Ime::Mingkuai, Some(false));
-        assert!(!rule.read(en, Reading::MingkuaiMode).show);
-        assert!(rule.read(mk_zh, Reading::MingkuaiMode).show);
-        assert!(!rule.read(mk_zh, Reading::MingkuaiMode).show);
-        assert!(rule.read(mk_en, Reading::MingkuaiMode).show);
-        // A typing onset shows when the state differs from the one the HUD last showed, here after
+        assert!(!when.read(en, Reading::MingkuaiMode).show);
+        assert!(when.read(mk_zh, Reading::MingkuaiMode).show);
+        assert!(!when.read(mk_zh, Reading::MingkuaiMode).show);
+        assert!(when.read(mk_en, Reading::MingkuaiMode).show);
+        // A typing start shows when the state differs from the one the HUD last showed, here after
         // a change that did not show. It sets the text field baseline, so a late window switch
         // reading of the same field shows nothing.
-        let onset = Reading::Typed { onset: true };
-        assert!(rule.read(en, onset).show);
-        assert!(!rule.read(en, onset).show);
-        rule.read(zh, changed);
-        assert!(rule.read(zh, Reading::Asked).show);
-        assert!(!rule.read(zh, onset).show);
-        rule.read(en, changed);
-        assert!(rule.read(en, onset).show);
-        let mut rule = HudRule::new(true, false);
+        let typing_start = Reading::Typed { typing_start: true };
+        assert!(when.read(en, typing_start).show);
+        assert!(!when.read(en, typing_start).show);
+        when.read(zh, changed);
+        assert!(when.read(zh, Reading::Asked).show);
+        assert!(!when.read(zh, typing_start).show);
+        when.read(en, changed);
+        assert!(when.read(en, typing_start).show);
+        let mut when = WhenToShow::new(true, false);
         let text = Reading::Changed {
             text_field: Some(true),
         };
-        rule.read(zh, text);
-        assert!(rule.read(en, onset).show);
-        assert!(!rule.read(en, text).show);
+        when.read(zh, text);
+        assert!(when.read(en, typing_start).show);
+        assert!(!when.read(en, text).show);
     }
 
     #[test]
@@ -548,50 +549,50 @@ mod tests {
         let zh = Snapshot::new(Ime::Doubao, Some(true));
         let en = Snapshot::new(Ime::Us, None);
         let changed = Reading::Changed { text_field: None };
-        let typed = |onset| Reading::Typed { onset };
-        let mut rule = HudRule::new(true, true);
-        rule.focus(1);
-        rule.read(zh, changed);
+        let typed = |typing_start| Reading::Typed { typing_start };
+        let mut when = WhenToShow::new(true, true);
+        when.focus(1);
+        when.read(zh, changed);
         // A window switch to another state waits, and the first key typed there shows it, once.
-        rule.focus(2);
-        assert!(!rule.read(en, changed).show);
-        assert!(rule.pending());
-        assert!(rule.read(en, typed(false)).show);
-        assert!(!rule.read(en, typed(false)).show);
+        when.focus(2);
+        assert!(!when.read(en, changed).show);
+        assert!(when.pending());
+        assert!(when.read(en, typed(false)).show);
+        assert!(!when.read(en, typed(false)).show);
         // Passing through a window without typing shows nothing.
-        rule.focus(3);
-        assert!(!rule.read(zh, changed).show);
-        rule.focus(4);
-        assert!(!rule.pending());
-        assert!(!rule.read(zh, typed(false)).show);
+        when.focus(3);
+        assert!(!when.read(zh, changed).show);
+        when.focus(4);
+        assert!(!when.pending());
+        assert!(!when.read(zh, typed(false)).show);
         // Going back to a window in the state seen there, without typing on the way, shows nothing.
-        rule.focus(2);
-        rule.read(en, changed);
-        assert!(rule.read(en, typed(false)).show);
-        rule.focus(3);
-        assert!(!rule.read(zh, changed).show);
-        rule.focus(2);
-        let back = rule.read(en, changed);
+        when.focus(2);
+        when.read(en, changed);
+        assert!(when.read(en, typed(false)).show);
+        when.focus(3);
+        assert!(!when.read(zh, changed).show);
+        when.focus(2);
+        let back = when.read(en, changed);
         // The tray follows the state read.
         assert!(back.changed && !back.show);
-        assert!(!rule.pending());
-        assert!(!rule.read(en, typed(false)).show);
-        rule.focus(4);
-        rule.read(zh, changed);
-        // The reminder waits too, and a pending showing and an onset on one key show once.
-        assert!(!rule.read(zh, Reading::Reminder).show);
-        assert!(rule.read(zh, typed(true)).show);
-        assert!(!rule.read(zh, typed(true)).show);
+        assert!(!when.pending());
+        assert!(!when.read(en, typed(false)).show);
+        when.focus(4);
+        when.read(zh, changed);
+        // The reminder waits too, and a pending showing and a typing start on one key show once.
+        assert!(!when.read(zh, Reading::Reminder).show);
+        assert!(when.read(zh, typed(true)).show);
+        assert!(!when.read(zh, typed(true)).show);
         // Asking shows at once and drops what waits, and so does a new mode of Mingkuai.
-        rule.focus(5);
-        rule.read(en, changed);
-        assert!(rule.read(en, Reading::Asked).show);
-        assert!(!rule.pending());
-        rule.read(Snapshot::new(Ime::Mingkuai, Some(true)), changed);
-        assert!(rule.pending());
+        when.focus(5);
+        when.read(en, changed);
+        assert!(when.read(en, Reading::Asked).show);
+        assert!(!when.pending());
+        when.read(Snapshot::new(Ime::Mingkuai, Some(true)), changed);
+        assert!(when.pending());
         let mk_en = Snapshot::new(Ime::Mingkuai, Some(false));
-        assert!(rule.read(mk_en, Reading::MingkuaiMode).show);
-        assert!(!rule.pending());
+        assert!(when.read(mk_en, Reading::MingkuaiMode).show);
+        assert!(!when.pending());
     }
 
     #[test]
@@ -601,20 +602,20 @@ mod tests {
         let text = |in_text_field| Reading::Changed {
             text_field: Some(in_text_field),
         };
-        let mut rule = HudRule::new(true, false);
+        let mut when = WhenToShow::new(true, false);
         // The first reading in a text field only sets the baseline.
-        assert!(!rule.read(zh, text(true)).show);
+        assert!(!when.read(zh, text(true)).show);
         // A Chinese text box, then a window without a text field, then the Chinese text box again.
-        assert!(!rule.read(en, text(false)).show);
-        assert!(!rule.read(zh, text(true)).show);
+        assert!(!when.read(en, text(false)).show);
+        assert!(!when.read(zh, text(true)).show);
         // Another text field with a different state does show.
-        assert!(rule.read(en, text(true)).show);
+        assert!(when.read(en, text(true)).show);
         // And back.
-        assert!(rule.read(zh, text(true)).show);
-        assert!(!rule.read(zh, text(true)).show);
+        assert!(when.read(zh, text(true)).show);
+        assert!(!when.read(zh, text(true)).show);
         // Asking sets the baseline too, so the same state in the next text field shows nothing.
-        rule.read(en, Reading::Asked);
-        assert!(!rule.read(en, text(true)).show);
+        when.read(en, Reading::Asked);
+        assert!(!when.read(en, text(true)).show);
     }
 
     #[test]
