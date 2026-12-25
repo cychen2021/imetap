@@ -57,8 +57,8 @@ impl ScreenRect {
 /// Where the top-left corner of a tag of `width` by `height` goes for a text caret: just above and to
 /// the right of it, by `gap`, inside the work area `area` of the monitor `screen`, so that the
 /// candidate window of an input method, which opens below the caret, does not cover it. Below the
-/// caret when there is no room above. `None` when the caret is clearly bogus: at 0,0, with no height or a height of half the
-/// screen, or off the monitor.
+/// caret when there is no room above. `None` when the caret is clearly bogus: at 0,0, with no
+/// height or a height of half the screen, or off the monitor.
 pub fn place_at_caret(
     caret: ScreenRect,
     screen: ScreenRect,

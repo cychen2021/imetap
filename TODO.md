@@ -2,7 +2,7 @@
 
 ## Test on a Mac
 
-The key hold, the HUD feature work (`hud.position`, `hud.on_typing_start`, `hud.wait_for_typing`) and `[ime_state]` are built and tested on Windows only. Test each part on a Mac and fix what fails.
+The key hold, the HUD feature work (`hud.position`, `hud.on_typing_start`, `hud.wait_for_typing`) and `[ime_state]` were built and tested on Windows first and have since been checked on a Mac, apart from the items below that are not ticked.
 
 ### Key hold (`input/hold.rs`)
 

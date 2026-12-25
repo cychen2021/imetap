@@ -3,8 +3,8 @@
 //!
 //! The main tap sees keys and clicks: it feeds the Ctrl tap detector and swallows hotkeys. A
 //! listen-only tap sees mouse movement, for the reminder and telemetry. Creating a tap needs the Accessibility
-//! permission. Until it is granted the creation is retried every few seconds. The callbacks never
-//! borrow `app::STATE`, so they can never collide with a borrow of it.
+//! permission. Until it is granted the creation is retried every few seconds. The callbacks only
+//! try to borrow `app::STATE` (`try_borrow_mut`), so they never collide with a borrow of it.
 
 use std::cell::{Cell, RefCell};
 use std::mem;
@@ -361,12 +361,12 @@ fn typed(code: i64, flags: u64) -> Typed {
     }
 }
 
-/// Feeds the run of letters to retype, when that is on.
 /// Sets the pause that ends a run of letters to retype.
 pub fn set_retype_pause(ms: u64) {
     RETYPE.with(|r| r.borrow_mut().set_pause_ms(ms));
 }
 
+/// Feeds the run of letters to retype, when that is on.
 fn retype(update: impl FnOnce(&mut Retype)) {
     if RETYPE_ENABLED.with(Cell::get) {
         RETYPE.with(|r| update(&mut r.borrow_mut()));

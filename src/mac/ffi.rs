@@ -935,7 +935,7 @@ pub fn create_event_tap(
     // pointer, which lives for the whole program.
     let port = unsafe {
         CGEventTapCreate(
-            0, /* session */
+            0, /* the HID tap */
             u32::from(at_tail),
             u32::from(listen_only),
             mask,

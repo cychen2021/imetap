@@ -1,9 +1,9 @@
-//! The resident tool: the main window, its message loop and the worker thread. The hooks, the
-//! hotkeys and the tray icon are in `hooks`, `hotkeys` and `tray`.
+//! The resident tool: the main window, its message loop, the switcher thread and the worker thread.
+//! The hooks, the hotkeys and the tray icon are in `hooks`, `hotkeys` and `tray`.
 //!
-//! Everything runs on one message-loop thread, driven by events. Nothing polls. Work that can
-//! block (UI Automation, the Doubao pipe, `SendInput`) goes to a worker thread, which reports back
-//! with a posted message.
+//! The message-loop thread is driven by events and never waits. The switcher thread makes the
+//! switches of the user and sends keys. The worker does the work that can block for long (UI
+//! Automation, restores, the caret). Both report back with posted messages.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -141,8 +141,9 @@ enum Switch {
 }
 
 /// Work for the switcher thread, which changes the input method for the user and sends keys. It
-/// never waits for a reading of the worker, so a hung app that holds the worker cannot hold a
-/// switch, or the keys that a double tap holds back.
+/// never waits for a reading of the worker, so a hung app that holds a reading cannot hold a
+/// switch, or the keys that a double tap holds back. A switch can still wait for a restore, since
+/// both change the input method under `SWITCHING`.
 enum Action {
     /// A switch, and when it was asked for.
     Switch(Switch, Instant),
@@ -714,7 +715,8 @@ struct Restore {
 /// plans. `user_switch` marks the reading after a switch of the user, which is recorded, never
 /// restored over. `seen_switches` is the number of the last switch whose `Job::Switched` the
 /// worker took: a restore is skipped while a later switch waits to be recorded, since the plan was
-/// made from a reading that may come before it. Returns what a restore ended in, `None` when there was none.
+/// made from a reading that may come before it. Returns what a restore ended in, `None` when there
+/// was none.
 fn follow_focus(
     engine: &Engine,
     state: &mut ImeState,

@@ -7,9 +7,9 @@
 //!
 //! An onset is the first letter typed after a break: a window switch, a click, a focus move inside
 //! the window, or [`BREAK_PAUSE_MS`] without a key, as `input::onset` finds them. Onsets are the
-//! denominator. The letters,
-//! Backspace and Esc presses that follow an onset form its run. Ctrl does not end the run, any
-//! other key, a click, a focus change or [`ERROR_WINDOW_MS`] without a key does. A mode error is a
+//! denominator. The letters, Backspace and Esc presses that follow an onset form its run. Ctrl does
+//! not end the run, any other key, a click, a focus change or [`ERROR_WINDOW_MS`] without a key
+//! does. A mode error is a
 //! double tap while the run is open: the retype double tap with letters to retype, or a plain
 //! double tap right after Backspace or Esc, which is how a wrong-mode run is erased by hand.
 //!

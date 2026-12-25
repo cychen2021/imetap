@@ -8,8 +8,8 @@
 //!
 //! A break ends the run. Most breaks clear it: any key that is not a letter, Backspace or Ctrl, a
 //! letter with Ctrl held, a click, a focus change and the toggle itself. Two breaks poison it
-//! instead, until the next clearing break: a pause longer than the set pause ([`DEFAULT_PAUSE_MS`] unless changed) and a letter beyond
-//! [`MAX_LETTERS`]. After them, the composition may hold more letters than the run, so cancelling
+//! instead, until the next clearing break: a pause longer than the set pause
+//! ([`DEFAULT_PAUSE_MS`] unless changed) and a letter beyond [`MAX_LETTERS`]. After them, the composition may hold more letters than the run, so cancelling
 //! it and replaying the run would lose some. A poisoned run gives nothing to retype.
 //!
 //! The letters are private data. They never leave memory, are never logged (log the length only)

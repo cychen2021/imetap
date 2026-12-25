@@ -215,7 +215,7 @@ pub fn main() -> Result<()> {
         },
         Command::Status { verbose } => {
             println!(
-                "process: {}",
+                "process:   {}",
                 if platform::is_running() {
                     "running"
                 } else {
@@ -223,19 +223,19 @@ pub fn main() -> Result<()> {
                 }
             );
             println!(
-                "login:   {}",
+                "login:     {}",
                 if platform::autostart_enabled() {
                     "starts at login"
                 } else {
                     "does not start at login"
                 }
             );
-            println!("debug:   {}", debug_state());
+            println!("debug:     {}", debug_state());
             println!("telemetry: {}", telemetry_state());
             let engine = platform::engine();
-            println!("input:   {}", engine.snapshot());
+            println!("input:     {}", engine.snapshot());
             if verbose {
-                println!("         {}", engine.describe());
+                println!("           {}", engine.describe());
             }
             Ok(())
         }
@@ -274,11 +274,11 @@ pub fn main() -> Result<()> {
             } else {
                 " (does not exist, `imetap init` writes it)"
             };
-            println!("config:  {}{state}", path.display());
+            println!("config:    {}{state}", path.display());
             let log = debug::log_path().display().to_string();
             match platform::running_debug_log() {
-                Some(true) => println!("log:     {log}"),
-                _ => println!("log:     {log} (debug logging is not on: {HOW_TO_LOG})"),
+                Some(true) => println!("log:       {log}"),
+                _ => println!("log:       {log} (debug logging is not on: {HOW_TO_LOG})"),
             }
             match telemetry::file::log_path() {
                 Some(path) if telemetry_on() => println!("telemetry: {}", path.display()),
@@ -288,7 +288,7 @@ pub fn main() -> Result<()> {
                 ),
                 None => println!("telemetry: (no data directory on this system)"),
             }
-            println!("daemon:  {}", daemon_exe()?.display());
+            println!("daemon:    {}", daemon_exe()?.display());
             Ok(())
         }
         Command::Init => {

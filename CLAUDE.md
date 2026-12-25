@@ -31,7 +31,7 @@ Detailed user documentation is in `docs/` (`index.md` links the pages). README.m
 
 ## Architecture
 
-`cli.rs` is the clap CLI of `imetap` (`src/main.rs`) and the entry of the resident process `imetapd` (`src/bin/imetapd.rs`). It delegates to `imetap::win` (`src/win/`) or `imetap::mac` (`src/mac/`). The platform-independent modules (`input`, `hud`, `debug`, `state`, `protocol`, `config`, `daemon_path`) are unit-tested without touching the OS. [`docs/architecture.md`](docs/architecture.md) has the source tree with a line on each file, and notes on how Windows and macOS work. Read it before you change a module.
+`cli.rs` is the clap CLI of `imetap` (`src/main.rs`) and the entry of the resident process `imetapd` (`src/bin/imetapd.rs`). It delegates to `imetap::win` (`src/win/`) or `imetap::mac` (`src/mac/`). The platform-independent modules (`input`, `hud`, `debug`, `state`, `ime_state`, `telemetry`, `protocol`, `config`, `daemon_path`) are unit-tested without touching the OS. [`docs/architecture.md`](docs/architecture.md) has the source tree with a line on each file, and notes on how Windows and macOS work. Read it before you change a module.
 
 Rules that the code depends on:
 

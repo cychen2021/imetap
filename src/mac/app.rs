@@ -1,7 +1,8 @@
 //! The resident macOS tool: the main run loop, the actions and the reading of the state. The event
 //! taps, the hotkeys, the status item and the HUD are in `hooks`, `hotkeys`, `tray` and `hud`.
 //!
-//! Everything runs on the main run loop, apart from the thread that watches the mode of Mingkuai.
+//! Everything runs on the main run loop, apart from the tap watchdog, the thread that watches the
+//! mode of Mingkuai and the short-lived threads that ask WezTerm and Mingkuai for the caret.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;

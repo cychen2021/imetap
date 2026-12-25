@@ -6,7 +6,8 @@
 //! text pattern (WinUI, Word, Windows Terminal), for WezTerm, which answers none of the system
 //! sources, `wezterm cli` (`hud.wezterm_caret`, `hud/wezterm.rs`), and the caret that Mingkuai's
 //! text service reported when Mingkuai is the input method (it sees the caret of IMM32 apps too).
-//! The first that gives a believable caret wins. All but the first talk to the app, which may be slow, so this runs on the worker.
+//! The first that gives a believable caret wins. All but the first talk to the app, which may be
+//! slow, so this runs on the worker.
 //!
 //! It works in physical pixels: the calling thread is made per-monitor DPI aware while it runs, so
 //! that every source and the monitor's work area agree, whatever the DPI of the monitor.
