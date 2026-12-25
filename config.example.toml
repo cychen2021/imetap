@@ -119,6 +119,11 @@ idle_secs = 300
 # How long a window must have been used, in seconds (resume_and_switch only).
 dwell_secs = 300
 
+[telemetry]
+# Keep a local log of how often typing starts in the wrong mode, with counts and program names only,
+# never what you type (see docs/usage.md). `imetap paths` shows where it is.
+enabled = false
+
 [ime_state]
 # How the input method and its mode are kept when focus moves:
 # "global": one state everywhere. Coming to a window puts back the state you last had anywhere.

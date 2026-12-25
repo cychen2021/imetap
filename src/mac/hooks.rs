@@ -151,7 +151,7 @@ pub fn start_event_tap() {
     };
     MAIN_TAP.with(|t| t.set(Some(tap)));
     tap.attach();
-    watchdog::start(tap);
+    watchdog::start(tap, telemetry_enabled());
     if REMINDER.with(|r| r.borrow().is_some()) || telemetry_enabled() {
         start_activity_tap();
     }

@@ -38,16 +38,17 @@ static WAKE: Condvar = Condvar::new();
 /// The watchdog switched the tap off.
 static TAP_OFF: AtomicBool = AtomicBool::new(false);
 
-/// Watches the main thread and switches `tap` off while the main thread is stuck. Called once, on
-/// the main thread, after the tap is attached.
-pub fn start(tap: EventTap) {
+/// Watches the main thread and switches `tap` off while the main thread is stuck. With
+/// `log_stalls`, each time goes into the telemetry log. Called once, on the main thread, after the
+/// tap is attached.
+pub fn start(tap: EventTap, log_stalls: bool) {
     if EPOCH.set(Instant::now()).is_err() {
         return;
     }
     ffi::observe_main_run_loop(main_step);
     thread::Builder::new()
         .name("tap watchdog".to_string())
-        .spawn(move || watch(tap))
+        .spawn(move || watch(tap, log_stalls))
         .expect("cannot start a thread");
 }
 
@@ -84,7 +85,7 @@ fn wait_while_sleeping() {
 }
 
 /// Checks the main thread every `CHECK_EVERY` while its run loop is awake, for the whole program.
-fn watch(tap: EventTap) {
+fn watch(tap: EventTap, log_stalls: bool) {
     let mut off_since = 0;
     // How long the main thread had been busy when the tap went off, the number of held keys, and
     // whether it was waiting for Accessibility.
@@ -118,7 +119,7 @@ fn watch(tap: EventTap) {
             tap.enable();
             let off_ms = now.saturating_sub(off_since);
             debug::log(|| format!("watchdog: main thread back, tap on after {off_ms} ms"));
-            if telemetry::file::enabled() {
+            if log_stalls {
                 let (busy_ms, held, accessibility) = stall;
                 let line = telemetry::stall_line(busy_ms + off_ms, held, accessibility);
                 // On the main thread, which writes all other lines.

@@ -236,8 +236,6 @@ thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     /// The id of the message `status` sends to ask whether the debug log is on.
     static DEBUG_QUERY_MESSAGE: Cell<u32> = const { Cell::new(0) };
-    /// The id of the message that `switch telemetry` sends to set or ask the telemetry switch.
-    static TELEMETRY_MESSAGE: Cell<u32> = const { Cell::new(0) };
     /// The id of the message that `daemon reload` sends to make this process restart itself.
     static RELOAD_MESSAGE: Cell<u32> = const { Cell::new(0) };
 }
@@ -299,7 +297,7 @@ pub fn run(config: Config) -> Result<()> {
     TAP.with(|t| *t.borrow_mut() = tap);
     TAP_ENABLED.with(|t| t.set(config.tap.enabled));
     HOLD_ENABLED.with(|h| h.set(config.tap.hold_input));
-    hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
+    hooks::set_telemetry(config.telemetry.enabled, config.reminder.idle_secs);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
     RETYPE.with(|r| r.borrow_mut().set_pause_ms(config.tap.retype_pause_ms));
     let r = &config.reminder;
@@ -327,7 +325,6 @@ pub fn run(config: Config) -> Result<()> {
     // SAFETY: registers a window message by name.
     DEBUG_QUERY_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(DEBUG_QUERY) }));
     // SAFETY: registers a window message by name.
-    TELEMETRY_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(TELEMETRY_QUERY) }));
     // SAFETY: as above.
     RELOAD_MESSAGE.with(|m| m.set(unsafe { RegisterWindowMessageW(RELOAD_REQUEST) }));
     update_tray(hwnd, None, true);
@@ -868,36 +865,6 @@ pub fn running_debug_log() -> Option<bool> {
     (sent.0 != 0).then_some(answer != 0)
 }
 
-/// The name of the window message that sets or asks the telemetry switch of a running instance.
-/// `wparam` is 0 for off, 1 for on and 2 to ask, and the answer is 1 when it is on.
-const TELEMETRY_QUERY: PCWSTR = w!("imetap_telemetry");
-
-/// Sets (`Some`) or asks (`None`) the telemetry switch of the running instance, and returns the
-/// switch in effect. `None` when none runs or it does not answer.
-pub fn running_telemetry(set: Option<bool>) -> Option<bool> {
-    let hwnd = find_running()?;
-    let request = match set {
-        Some(false) => 0,
-        Some(true) => 1,
-        None => 2,
-    };
-    let mut answer = 0usize;
-    // SAFETY: registers a window message by name and sends it to a window of another process with
-    // a timeout, so that a hung instance cannot block the caller.
-    let sent = unsafe {
-        SendMessageTimeoutW(
-            hwnd,
-            RegisterWindowMessageW(TELEMETRY_QUERY),
-            WPARAM(request),
-            LPARAM(0),
-            SMTO_ABORTIFHUNG,
-            500,
-            Some(&mut answer),
-        )
-    };
-    (sent.0 != 0).then_some(answer != 0)
-}
-
 /// Asks the running instance to quit. Returns false if none was running.
 /// The name of the window message that makes a running instance restart itself, as it was started.
 const RELOAD_REQUEST: PCWSTR = w!("imetap_reload");
@@ -1153,18 +1120,6 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     if message != 0 && message == DEBUG_QUERY_MESSAGE.with(Cell::get) {
         return LRESULT(debug::enabled() as isize);
-    }
-    if message != 0 && message == TELEMETRY_MESSAGE.with(Cell::get) {
-        if wparam.0 <= 1 {
-            let idle_secs = APP.with(|a| {
-                a.borrow()
-                    .as_ref()
-                    .map_or(300, |app| app.config.reminder.idle_secs)
-            });
-            hooks::set_telemetry(wparam.0 == 1, idle_secs);
-            debug::log(|| format!("telemetry {}", if wparam.0 == 1 { "on" } else { "off" }));
-        }
-        return LRESULT(hooks::telemetry_enabled() as isize);
     }
     if message != 0 && message == RELOAD_MESSAGE.with(Cell::get) {
         return LRESULT(restart(hwnd));

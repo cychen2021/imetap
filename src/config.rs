@@ -346,6 +346,14 @@ impl Default for ReminderConfig {
     }
 }
 
+/// `[telemetry]`: the local log of mode errors.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelemetryConfig {
+    /// Whether imetapd writes the log. Off by default.
+    pub enabled: bool,
+}
+
 /// `[tray]`: the tray icon on Windows and the menu bar icon on macOS.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -374,6 +382,7 @@ pub struct Config {
     pub hud: HudConfig,
     pub tray: TrayConfig,
     pub reminder: ReminderConfig,
+    pub telemetry: TelemetryConfig,
     /// The Mingkuai support.
     #[serde(rename = "mingkuai_integrate")]
     pub mingkuai: MingkuaiConfig,
@@ -389,6 +398,7 @@ impl Default for Config {
             hud: HudConfig::default(),
             tray: TrayConfig::default(),
             reminder: ReminderConfig::default(),
+            telemetry: TelemetryConfig::default(),
             mingkuai: MingkuaiConfig::default(),
             ime_state: ImeStateConfig::default(),
         }

@@ -127,9 +127,8 @@ impl Hooks {
             // The reminder sees input through them, and while the focus is not in a text field, a key
             // press or click asks for a new text field check.
             let wait_for_text = config.hud.wait_for_text_field && config.hud.on_window_switch;
-            // Telemetry needs them too. Turned on while running, when nothing else installed them,
-            // it sees input only from the next start.
-            let telemetry = telemetry::file::enabled();
+            // Telemetry needs them too.
+            let telemetry = config.telemetry.enabled;
             let onset = config.hud.enabled && config.hud.on_typing_start;
             if onset {
                 let now = GetTickCount() as u64;
@@ -155,8 +154,7 @@ impl Hooks {
                 mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(instance), 0).ok();
             }
             let mut watched = vec![EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_IME_CHANGE];
-            // A focus change ends the run of letters to retype, and is a break for telemetry,
-            // which can be turned on while running.
+            // A focus change ends the run of letters to retype, and is a break for telemetry.
             if config.hud.wait_for_text_field || config.tap.enabled || telemetry {
                 watched.push(EVENT_OBJECT_FOCUS);
             }
@@ -332,11 +330,6 @@ pub fn set_telemetry(on: bool, idle_secs: u64) {
     // SAFETY: reading the tick count has no preconditions. It is the clock of the hooks' events.
     let now = unsafe { GetTickCount() } as u64;
     TELEMETRY.with(|t| *t.borrow_mut() = on.then(|| Telemetry::new(idle_secs, now)));
-}
-
-/// Whether telemetry is on.
-pub fn telemetry_enabled() -> bool {
-    TELEMETRY.with(|t| t.borrow().is_some())
 }
 
 /// Feeds the double tap that is toggling now, and whether it retypes letters.

@@ -18,8 +18,7 @@ mod tray;
 mod uia;
 
 pub use app::{
-    is_running, request_reload, run, running_debug_log, running_pid, running_telemetry, stop,
-    wait_for_exit,
+    is_running, request_reload, run, running_debug_log, running_pid, stop, wait_for_exit,
 };
 
 use std::hint::black_box;

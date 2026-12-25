@@ -129,7 +129,7 @@ def main(
     path = log or default_log()
     files = [p for p in (path.with_name(path.name + ".old"), path) if p.exists()]
     if not files:
-        console.print(f"[red]no telemetry log at {path}[/red] (turn it on: imetap switch telemetry on)")
+        console.print(f"[red]no telemetry log at {path}[/red] (turn it on: imetap config set telemetry.enabled true)")
         raise typer.Exit(1)
     events = [e for p in files for e in parse(p)]
     console.print(f"read {', '.join(str(p) for p in files)}")

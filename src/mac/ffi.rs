@@ -1124,13 +1124,11 @@ pub fn run_on_main(job: impl FnOnce() + Send + 'static) {
 
 /// `SIGHUP` on macOS.
 pub const SIGHUP: i32 = 1;
-/// `SIGUSR1` on macOS.
-pub const SIGUSR1: i32 = 30;
 /// `SIG_IGN`, the handler that ignores a signal.
 const SIG_IGN: usize = 1;
 
 /// Calls `handler` on the main thread whenever the process receives `signal_number`, which then no
-/// longer takes its default action (for `SIGUSR1`, ending the process).
+/// longer takes its default action (for `SIGHUP`, ending the process).
 pub fn on_signal(signal_number: i32, handler: fn()) {
     extern "C" fn fired(context: *mut c_void) {
         // SAFETY: `context` is the `fn()` that `on_signal` set as the source's context.

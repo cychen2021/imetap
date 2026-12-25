@@ -17,9 +17,7 @@ use objc2_foundation::{MainThreadMarker, NSPoint};
 use super::ffi::{self, Timer};
 use super::hooks::{self, HOLD_ARMED, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap};
 use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
-use super::{
-    Engine, claim_pid, exec_bundle, hotkeys, mingkuai, record_instance, repair_autostart, tray,
-};
+use super::{Engine, claim_pid, exec_bundle, hotkeys, mingkuai, repair_autostart, tray};
 use crate::config::{self, Config, HudPosition};
 use crate::daemon_path::spawn_replacement;
 use crate::debug;
@@ -108,8 +106,7 @@ pub fn run(config: Config) -> Result<()> {
     if let Err(e) = repair_autostart() {
         debug::log(|| format!("cannot repair the login item: {e:#}"));
     }
-    // Before the lock file says that this process takes `SIGUSR1`, which otherwise ends it.
-    ffi::on_signal(ffi::SIGUSR1, telemetry_signal);
+    // Before the lock file names this process, which makes it take `SIGHUP`.
     ffi::on_signal(ffi::SIGHUP, reload_signal);
     claim_pid()?;
     let mtm = MainThreadMarker::new().expect("run must be called on the main thread");
@@ -122,7 +119,7 @@ pub fn run(config: Config) -> Result<()> {
     TAP.with(|t| *t.borrow_mut() = tap);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
     hooks::set_retype_pause(config.tap.retype_pause_ms);
-    hooks::set_telemetry(telemetry::file::enabled(), config.reminder.idle_secs);
+    hooks::set_telemetry(config.telemetry.enabled, config.reminder.idle_secs);
     let hud = &config.hud;
     hooks::set_hud_onset((hud.enabled && hud.on_typing_start).then_some(hud.typing_pause_secs));
     let r = &config.reminder;
@@ -577,23 +574,6 @@ fn schedule_probe_in(secs: f64) {
 fn observe_changes() {
     ffi::on_input_source_change(schedule_probe);
     ffi::on_app_activation(focus_changed);
-}
-
-/// `switch telemetry` wrote the switch file and sent `SIGUSR1`: applies the file and records the
-/// switch in the lock file, where the command reads it back.
-fn telemetry_signal() {
-    let on = telemetry::file::enabled();
-    let idle_secs = STATE.with(|s| {
-        s.try_borrow()
-            .ok()
-            .and_then(|s| s.as_ref().map(|state| state.config.reminder.idle_secs))
-    });
-    let Some(idle_secs) = idle_secs else { return };
-    hooks::set_telemetry(on, idle_secs);
-    debug::log(|| format!("telemetry {}", if on { "on" } else { "off" }));
-    if let Err(e) = record_instance(on) {
-        eprintln!("imetap: {e:#}");
-    }
 }
 
 /// `daemon reload` sent `SIGHUP`: checks the configuration file, starts a copy of this process to
