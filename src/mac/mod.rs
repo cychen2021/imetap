@@ -37,7 +37,6 @@ use crate::debug;
 use crate::ime_state::Target;
 use crate::input::retype::Letters;
 use crate::state::{Ime, Snapshot};
-use crate::telemetry;
 use ime::{ime_of, last_chinese, remember_chinese, source_id};
 
 /// `kVK_Escape` and `kVK_Delete` (Backspace).
@@ -67,7 +66,7 @@ impl Engine {
         let chinese = match ime {
             Ime::Us | Ime::Other => None,
             // The mode of Mingkuai is in its server. Unknown while the server is down.
-            Ime::Mingkuai => mingkuai::is_chinese().ok(),
+            Ime::Mingkuai => mingkuai::SERVER.is_chinese().ok(),
             _ => Some(true),
         };
         let snapshot = Snapshot::new(ime, chinese);
@@ -106,8 +105,8 @@ impl Engine {
             }
         }
         match (target.ime, target.chinese) {
-            (Ime::Mingkuai, Some(chinese)) if mingkuai::is_chinese()? != chinese => {
-                mingkuai::set_chinese(chinese)
+            (Ime::Mingkuai, Some(chinese)) if mingkuai::SERVER.is_chinese()? != chinese => {
+                mingkuai::SERVER.set_chinese(chinese)
             }
             _ => Ok(()),
         }
@@ -117,7 +116,7 @@ impl Engine {
     /// of Mingkuai instead and stays in the same input source.
     pub fn toggle(&self) -> Result<()> {
         match self.snapshot().ime {
-            Ime::Mingkuai => mingkuai::set_chinese(!mingkuai::is_chinese()?),
+            Ime::Mingkuai => mingkuai::SERVER.set_chinese(!mingkuai::SERVER.is_chinese()?),
             Ime::Us | Ime::Other => self.set(last_chinese()),
             _ => self.set(Ime::Us),
         }
@@ -213,22 +212,16 @@ fn claim_pid() -> Result<()> {
         Err(TryLockError::Error(e)) => return Err(e).context("cannot lock the instance file"),
     }
     let _ = INSTANCE.set(file);
-    record_instance(telemetry::file::enabled())
+    record_instance()
 }
 
 /// Writes the lock file of this process: its PID, then on a second line whether it writes the
-/// debug log, and on a third whether telemetry is on.
-fn record_instance(telemetry: bool) -> Result<()> {
+/// debug log.
+fn record_instance() -> Result<()> {
     let mut file = INSTANCE.get().context("the instance lock is not held")?;
     file.set_len(0)?;
     file.rewind()?;
-    write!(
-        file,
-        "{}\n{}\n{}",
-        process::id(),
-        u8::from(debug::enabled()),
-        u8::from(telemetry)
-    )?;
+    write!(file, "{}\n{}", process::id(), u8::from(debug::enabled()))?;
     file.flush()?;
     Ok(())
 }
@@ -237,8 +230,6 @@ fn record_instance(telemetry: bool) -> Result<()> {
 struct Instance {
     pid: u32,
     debug: bool,
-    /// `None` from an older instance, which neither records telemetry nor handles `SIGUSR1`.
-    telemetry: Option<bool>,
 }
 
 /// What the running instance recorded, if the lock is held.
@@ -254,7 +245,6 @@ fn running_instance() -> Option<Instance> {
             Some(Instance {
                 pid: lines.next()?.parse().ok()?,
                 debug: lines.next() == Some("1"),
-                telemetry: lines.next().map(|line| line == "1"),
             })
         }
         Err(TryLockError::Error(_)) => None,
@@ -271,31 +261,6 @@ pub fn running_debug_log() -> Option<bool> {
     running_instance().map(|i| i.debug)
 }
 
-/// Sets (`Some`) or asks (`None`) the telemetry switch of the running instance, and returns the
-/// switch as it then is. `None` when none runs or it does not answer.
-///
-/// To set it, the caller writes the switch file first. This sends `SIGUSR1`, on which imetapd
-/// rereads the file and records the switch in the lock file, where this reads it back.
-pub fn running_telemetry(set: Option<bool>) -> Option<bool> {
-    let instance = running_instance()?;
-    // An older instance would be ended by the signal, so it is never sent one.
-    let on = instance.telemetry?;
-    let Some(want) = set else {
-        return Some(on);
-    };
-    Command::new("kill")
-        .args(["-USR1", &instance.pid.to_string()])
-        .status()
-        .ok()?;
-    for _ in 0..10 {
-        thread::sleep(Duration::from_millis(50));
-        if running_instance().and_then(|i| i.telemetry) == Some(want) {
-            return Some(want);
-        }
-    }
-    None
-}
-
 pub fn is_running() -> bool {
     running_pid().is_some()
 }
@@ -310,8 +275,7 @@ pub fn stop() -> Result<bool> {
 
 /// Asks the running instance, with `SIGHUP`, to restart itself with the same executable,
 /// arguments and environment, which reads the configuration file again. Returns false when none
-/// runs. An older version quits on the signal without a replacement, and one that finds its
-/// configuration file invalid keeps running, which the caller sees.
+/// runs. One that finds its configuration file invalid keeps running, which the caller sees.
 pub fn request_reload() -> Result<bool> {
     let Some(pid) = running_pid() else {
         return Ok(false);

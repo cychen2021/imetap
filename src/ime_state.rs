@@ -357,6 +357,23 @@ impl Slot {
     }
 }
 
+/// Why a restore of `target` in the program `exe` fell short, `None` when it did not. `applied` is
+/// how applying it ended, and `after` the state read then.
+pub fn restore_error(
+    target: Target,
+    exe: &str,
+    applied: Result<()>,
+    after: Snapshot,
+) -> Option<String> {
+    match applied {
+        Err(e) => Some(format!("cannot restore {target:?} in {exe}: {e:#}")),
+        Ok(()) if !target.holds(after) => Some(format!(
+            "restored {target:?} in {exe} but the state is {after:?}"
+        )),
+        Ok(()) => None,
+    }
+}
+
 /// The records of the states, and the decision of what to restore on a focus change.
 #[derive(Debug, Default)]
 pub struct ImeState {
@@ -371,6 +388,7 @@ pub struct ImeState {
 }
 
 impl ImeState {
+    /// The state of `settings`, with no records yet.
     pub fn new(settings: Settings) -> ImeState {
         ImeState {
             settings,
@@ -378,6 +396,7 @@ impl ImeState {
         }
     }
 
+    /// The settings it was made with.
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -456,6 +475,16 @@ impl ImeState {
         let kind = self.settings.kind(&key.exe, key.bundle.as_deref());
         self.processes.insert(key.pid, (key.exe.clone(), kind));
         (kind, reused)
+    }
+
+    /// Whether `window` has a record, or is the one of the last reading, so the platform still has
+    /// to tell it apart.
+    pub fn holds_window(&self, window: u64) -> bool {
+        self.here.is_some_and(|(_, here)| here == window)
+            || self
+                .records
+                .keys()
+                .any(|slot| matches!(*slot, Slot::Window(_, w) if w == window))
     }
 
     /// Drops what is kept for processes and windows that are gone. `alive(pid, None)` tells whether

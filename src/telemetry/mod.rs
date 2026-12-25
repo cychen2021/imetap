@@ -5,22 +5,23 @@
 //! platform code feeds it, adds the context (the foreground program and the input state) and writes
 //! the lines with [`file`].
 //!
-//! An onset is the first letter typed after a break: a window switch, a click, a focus move inside
-//! the window, or [`BREAK_PAUSE_MS`] without a key, as `input::onset` finds them. Onsets are the
-//! denominator. The letters,
-//! Backspace and Esc presses that follow an onset form its run. Ctrl does not end the run, any
-//! other key, a click, a focus change or [`ERROR_WINDOW_MS`] without a key does. A mode error is a
-//! double tap while the run is open: the retype double tap with letters to retype, or a plain
-//! double tap right after Backspace or Esc, which is how a wrong-mode run is erased by hand.
+//! A typing start is the first letter typed after a break: a window switch, a click, a focus move
+//! inside the window, or [`BREAK_PAUSE_MS`] without a key, as `input::typing_start` finds them.
+//! Typing starts are the denominator. The letters, Backspace and Esc presses that follow a typing
+//! start form its run. Ctrl does not end the run, any other key, a click, a focus change or
+//! [`ERROR_WINDOW_MS`] without a key does. A mode error is a double tap while the run is open: the
+//! retype double tap with letters to retype, or a plain double tap right after Backspace or Esc,
+//! which is how a wrong-mode run is erased by hand.
 //!
 //! Nothing here holds or logs what was typed, only counts and lengths.
 
 pub mod file;
 
-use crate::input::onset::{Class, OnsetDetector, Press};
+use crate::input::typing_start::{Class, Press, TypingStartDetector};
 use crate::state::{Ime, Snapshot};
 
-/// A gap without a key this long, in milliseconds, is a break, so the next letter is an onset.
+/// A gap without a key this long, in milliseconds, is a break, so the next letter is a typing
+/// start.
 pub const BREAK_PAUSE_MS: u64 = 3000;
 /// A double tap counts as a mode error only within this many milliseconds of the last key of the
 /// run.
@@ -41,8 +42,8 @@ pub enum Key {
 
 /// The first letter typed after a break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Onset {
-    /// Numbers the onsets of this process, so that an error names its onset.
+pub struct TypingStart {
+    /// Numbers the typing starts of this process, so that an error names its typing start.
     pub id: u64,
     pub class: Class,
     /// Milliseconds since the last key, which is the pause length.
@@ -75,26 +76,26 @@ impl ErrorKind {
     }
 }
 
-/// A mode error, with the onset whose run it ends.
+/// A mode error, with the typing start whose run it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModeError {
     pub kind: ErrorKind,
     /// The number of letters typed in the run, Backspace not subtracted.
     pub letters: usize,
-    pub onset: Onset,
+    pub typing_start: TypingStart,
 }
 
 /// What [`Telemetry`] reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    Onset(Onset),
+    TypingStart(TypingStart),
     Error(ModeError),
 }
 
-/// The run after an onset.
+/// The run after a typing start.
 #[derive(Debug, Clone, Copy)]
 struct Run {
-    onset: Onset,
+    typing_start: TypingStart,
     letters: usize,
     last_key_at: u64,
     last: Key,
@@ -103,7 +104,7 @@ struct Run {
 /// The telemetry state.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
-    breaks: OnsetDetector,
+    breaks: TypingStartDetector,
     next_id: u64,
     run: Option<Run>,
 }
@@ -113,13 +114,13 @@ impl Telemetry {
     /// reminder's `idle_secs`).
     pub fn new(idle_secs: u64, now: u64) -> Self {
         Self {
-            breaks: OnsetDetector::new(BREAK_PAUSE_MS, idle_secs * 1000, now),
+            breaks: TypingStartDetector::new(BREAK_PAUSE_MS, idle_secs * 1000, now),
             next_id: 1,
             run: None,
         }
     }
 
-    /// Feeds a key press. Returns the onset when it is the first letter after a break.
+    /// Feeds a key press. Returns the typing start when it is the first letter after a break.
     pub fn key(&mut self, key: Key, now: u64) -> Option<Event> {
         let press = match key {
             Key::Letter => Press::Typing,
@@ -130,7 +131,7 @@ impl Telemetry {
         if key == Key::Ctrl {
             return None;
         }
-        // A run ends after a quiet spell, even if a key follows.
+        // A run ends after a pause, even if a key follows.
         let run_open = self
             .run
             .as_ref()
@@ -141,7 +142,7 @@ impl Telemetry {
         match key {
             Key::Letter => {
                 let event = found.map(|found| {
-                    let onset = Onset {
+                    let typing_start = TypingStart {
                         id: self.next_id,
                         class: found.class,
                         gap_ms: found.gap_ms,
@@ -150,12 +151,12 @@ impl Telemetry {
                     };
                     self.next_id += 1;
                     self.run = Some(Run {
-                        onset,
+                        typing_start,
                         letters: 0,
                         last_key_at: now,
                         last: Key::Letter,
                     });
-                    Event::Onset(onset)
+                    Event::TypingStart(typing_start)
                 });
                 if let Some(run) = self.run.as_mut() {
                     run.letters += 1;
@@ -183,14 +184,14 @@ impl Telemetry {
         self.breaks.mouse(now);
     }
 
-    /// Feeds a click, which ends the run and makes the next letter an onset.
+    /// Feeds a click, which ends the run and makes the next letter a typing start.
     pub fn click(&mut self, now: u64) {
         self.breaks.click(now);
         self.run = None;
     }
 
     /// Feeds a focus change: another window came to the front (`window_changed`) or the focus moved
-    /// inside the window. It ends the run and makes the next letter an onset.
+    /// inside the window. It ends the run and makes the next letter a typing start.
     pub fn focus(&mut self, window_changed: bool, now: u64) {
         self.breaks.focus(window_changed, now);
         self.run = None;
@@ -212,7 +213,7 @@ impl Telemetry {
         Some(Event::Error(ModeError {
             kind,
             letters: run.letters,
-            onset: run.onset,
+            typing_start: run.typing_start,
         }))
     }
 }
@@ -225,9 +226,30 @@ pub struct Context {
     pub snapshot: Snapshot,
 }
 
+/// Keeps the context of the last typing start, which the error that may follow it gets.
+#[derive(Debug, Default)]
+pub struct TypingStartContext(Option<(u64, Context)>);
+
+impl TypingStartContext {
+    /// The context of `event`. `read` gives the context as it is now.
+    pub fn of(&mut self, event: &Event, read: impl FnOnce() -> Context) -> Context {
+        match event {
+            Event::TypingStart(typing_start) => {
+                let context = read();
+                self.0 = Some((typing_start.id, context.clone()));
+                context
+            }
+            Event::Error(error) => match self.0.take() {
+                Some((id, context)) if id == error.typing_start.id => context,
+                _ => read(),
+            },
+        }
+    }
+}
+
 /// The log line of an event, without the timestamp. It holds counts, lengths and names only.
 pub fn line(event: &Event, context: &Context) -> String {
-    let onset_fields = |o: &Onset| {
+    let typing_start_fields = |o: &TypingStart| {
         format!(
             "id={} class={} gap_ms={} focus_changed={} idle={}",
             o.id,
@@ -238,12 +260,14 @@ pub fn line(event: &Event, context: &Context) -> String {
         )
     };
     let head = match event {
-        Event::Onset(onset) => format!("onset {}", onset_fields(onset)),
+        Event::TypingStart(typing_start) => {
+            format!("typing_start {}", typing_start_fields(typing_start))
+        }
         Event::Error(error) => format!(
             "error kind={} letters={} {}",
             error.kind.name(),
             error.letters,
-            onset_fields(&error.onset)
+            typing_start_fields(&error.typing_start)
         ),
     };
     let mode = match context.snapshot.chinese {
@@ -289,6 +313,18 @@ fn word(text: &str) -> String {
     }
 }
 
+/// The log line of a time the main thread was stuck and the event tap was off (macOS): how long it
+/// was stuck, how many held keys were posted, and whether it was waiting for Accessibility when
+/// the watchdog noticed.
+pub fn stall_line(busy_ms: u64, held: usize, accessibility: bool) -> String {
+    let during = if accessibility {
+        "accessibility"
+    } else {
+        "other"
+    };
+    format!("stall busy_ms={busy_ms} held={held} during={during}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,19 +337,19 @@ mod tests {
         Telemetry::new(IDLE_SECS, 0)
     }
 
-    /// Types `n` letters 100 ms apart from `start`, and returns the onset if one came.
-    fn letters(t: &mut Telemetry, n: u64, start: u64) -> Option<Onset> {
-        let mut onset = None;
+    /// Types `n` letters 100 ms apart from `start`, and returns the typing start if one came.
+    fn letters(t: &mut Telemetry, n: u64, start: u64) -> Option<TypingStart> {
+        let mut typing_start = None;
         for i in 0..n {
-            if let Some(Event::Onset(o)) = t.key(Key::Letter, start + i * 100) {
-                onset = Some(o);
+            if let Some(Event::TypingStart(o)) = t.key(Key::Letter, start + i * 100) {
+                typing_start = Some(o);
             }
         }
-        onset
+        typing_start
     }
 
-    fn class(onset: Option<Onset>) -> Option<Class> {
-        onset.map(|o| o.class)
+    fn class(typing_start: Option<TypingStart>) -> Option<Class> {
+        typing_start.map(|o| o.class)
     }
 
     /// A double tap at `at`: Ctrl presses (neutral), then the toggle.
@@ -328,12 +364,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_letter_after_a_break_is_an_onset() {
+    fn only_the_first_letter_after_a_break_is_a_typing_start() {
         let mut t = telemetry();
-        let onset = letters(&mut t, 5, 4 * S).unwrap();
-        assert_eq!(onset.class, Class::AfterPauseSameWindow);
-        assert_eq!(onset.gap_ms, 4 * S);
-        // Steady typing across words makes no new onset.
+        let typing_start = letters(&mut t, 5, 4 * S).unwrap();
+        assert_eq!(typing_start.class, Class::AfterPauseSameWindow);
+        assert_eq!(typing_start.gap_ms, 4 * S);
+        // Steady typing across words makes no new typing start.
         t.key(Key::Other, 4500);
         assert_eq!(letters(&mut t, 5, 5 * S), None);
         // Nor does a pause just under the threshold.
@@ -341,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn onsets_are_classed_by_precedence() {
+    fn typing_starts_are_classed_by_precedence() {
         let mut t = telemetry();
         letters(&mut t, 1, 10 * S);
 
@@ -360,14 +396,14 @@ mod tests {
         // A click that brings another window to the front is a window switch.
         t.click(13 * S);
         t.focus(true, 13 * S);
-        let onset = letters(&mut t, 1, 13100).unwrap();
-        assert_eq!(onset.class, Class::AfterWindowSwitch);
-        assert!(onset.focus_changed);
+        let typing_start = letters(&mut t, 1, 13100).unwrap();
+        assert_eq!(typing_start.class, Class::AfterWindowSwitch);
+        assert!(typing_start.focus_changed);
         // Idling beats everything, but mouse movement keeps the computer from idling.
         t.focus(true, 400 * S);
-        let onset = letters(&mut t, 1, 401 * S).unwrap();
-        assert_eq!(onset.class, Class::AfterIdle);
-        assert!(onset.idle);
+        let typing_start = letters(&mut t, 1, 401 * S).unwrap();
+        assert_eq!(typing_start.class, Class::AfterIdle);
+        assert!(typing_start.idle);
         t.mouse(600 * S);
         t.mouse(800 * S);
         assert_eq!(
@@ -397,16 +433,16 @@ mod tests {
     }
 
     #[test]
-    fn a_retype_with_letters_is_an_error_and_carries_its_onset() {
+    fn a_retype_with_letters_is_an_error_and_carries_its_typing_start() {
         let mut t = telemetry();
-        let onset = letters(&mut t, 5, 10 * S).unwrap();
+        let typing_start = letters(&mut t, 5, 10 * S).unwrap();
         t.key(Key::Ctrl, 10600);
         t.key(Key::Ctrl, 10650);
         match t.double_tap(true, 10800) {
             Some(Event::Error(e)) => {
                 assert_eq!(e.kind, ErrorKind::Retype);
                 assert_eq!(e.letters, 5);
-                assert_eq!(e.onset, onset);
+                assert_eq!(e.typing_start, typing_start);
             }
             other => panic!("expected an error, got {other:?}"),
         }
@@ -447,7 +483,7 @@ mod tests {
 
     #[test]
     fn lines_hold_counts_and_names_only() {
-        let onset = Onset {
+        let typing_start = TypingStart {
             id: 7,
             class: Class::AfterWindowSwitch,
             gap_ms: 4200,
@@ -459,14 +495,14 @@ mod tests {
             snapshot: Snapshot::new(Ime::Pinyin, Some(true)),
         };
         assert_eq!(
-            line(&Event::Onset(onset), &context),
-            "onset id=7 class=after_window_switch gap_ms=4200 focus_changed=1 idle=0 \
+            line(&Event::TypingStart(typing_start), &context),
+            "typing_start id=7 class=after_window_switch gap_ms=4200 focus_changed=1 idle=0 \
              exe=Code_Helper.exe ime=pinyin mode=zh"
         );
         let error = ModeError {
             kind: ErrorKind::BackspaceToggle,
             letters: 5,
-            onset,
+            typing_start,
         };
         let context = Context {
             exe: String::new(),

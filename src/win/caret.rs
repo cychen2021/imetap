@@ -1,4 +1,4 @@
-//! Finds the text caret of the foreground window, for the tag of `hud.position = "adhere"`, and
+//! Finds the text caret of the foreground window, for the tag of `hud.position = "caret"`, and
 //! where the tag goes.
 //!
 //! Five sources, in order: `GetGUIThreadInfo` (Win32 edit controls and apps that move the system
@@ -6,13 +6,15 @@
 //! text pattern (WinUI, Word, Windows Terminal), for WezTerm, which answers none of the system
 //! sources, `wezterm cli` (`hud.wezterm_caret`, `hud/wezterm.rs`), and the caret that Mingkuai's
 //! text service reported when Mingkuai is the input method (it sees the caret of IMM32 apps too).
-//! The first that gives a believable caret wins. All but the first talk to the app, which may be slow, so this runs on the worker.
+//! The first that gives a believable caret wins. All but the first talk to the app, which may be
+//! slow, so this runs on the worker.
 //!
 //! It works in physical pixels: the calling thread is made per-monitor DPI aware while it runs, so
 //! that every source and the monitor's work area agree, whatever the DPI of the monitor.
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::{ptr, slice};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -38,9 +40,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Interface;
 
+use super::{ime, mingkuai};
 use crate::debug;
-use crate::hud::{CARET_GAP, HEIGHT, MINI_SCALE, ScreenRect, WIDTH, place_at_caret, wezterm};
-use crate::win::{ime, mingkuai};
+use crate::hud::{CARET_GAP, HEIGHT, ScreenRect, TAG_SCALE, WIDTH, place_at_caret, wezterm};
 
 /// Where the tag goes, in physical pixels, and the DPI of its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +57,7 @@ pub struct TagPlace {
 /// The size of the tag in physical pixels on a monitor of `dpi`, and the pixels per logical pixel
 /// of the box it is drawn from.
 pub fn tag_size(dpi: u32) -> (i32, i32, f32) {
-    let scale = MINI_SCALE * dpi as f64 / 96.0;
+    let scale = TAG_SCALE * dpi as f64 / 96.0;
     let px = |v: i32| (v as f64 * scale).round() as i32;
     (px(WIDTH), px(HEIGHT), scale as f32)
 }
@@ -139,7 +141,7 @@ fn place_for(caret: ScreenRect, source: &'static str) -> Option<TagPlace> {
         };
         let (screen, area) = (rect(info.rcMonitor), rect(info.rcWork));
         let (width, height, scale) = tag_size(dpi);
-        let gap = (CARET_GAP as f32 * scale / MINI_SCALE as f32).round() as i32;
+        let gap = (CARET_GAP as f32 * scale / TAG_SCALE as f32).round() as i32;
         let (x, y) = place_at_caret(caret, screen, area, width, height, gap)?;
         Some(TagPlace { x, y, dpi, source })
     }
@@ -148,7 +150,8 @@ fn place_for(caret: ScreenRect, source: &'static str) -> Option<TagPlace> {
 /// The caret that Mingkuai's text service last reported, if it is in the window in front. A
 /// failed call goes into `tried`.
 fn mingkuai_caret(tried: &mut Vec<String>) -> Option<ScreenRect> {
-    let caret = mingkuai::caret()
+    let caret = mingkuai::SERVER
+        .caret()
         .inspect_err(|e| tried.push(format!("mingkuai=Err({e:#})")))
         .ok()??;
     // SAFETY: reads the foreground window handle and its top-level ancestor, which may be null.
@@ -343,9 +346,9 @@ fn last_rectangle(range: &IUIAutomationTextRange) -> Option<ScreenRect> {
         let count = (upper + 1).max(0) as usize;
         let mut rect = None;
         if count >= 4 {
-            let mut data: *mut c_void = std::ptr::null_mut();
+            let mut data: *mut c_void = ptr::null_mut();
             if SafeArrayAccessData(array, &mut data).is_ok() {
-                let values = std::slice::from_raw_parts(data as *const f64, count);
+                let values = slice::from_raw_parts(data as *const f64, count);
                 let last = &values[(count / 4 - 1) * 4..][..4];
                 let (left, top) = (last[0].round() as i32, last[1].round() as i32);
                 rect = Some(ScreenRect {

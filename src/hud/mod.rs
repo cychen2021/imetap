@@ -20,10 +20,10 @@ pub const CORNER_RADIUS: i32 = 24;
 /// Gap between the box and the bottom edge of the screen's work area.
 pub const BOTTOM_MARGIN: i32 = 48;
 
-/// The size of the tag that `hud.position = "adhere"` shows at the caret, against the box: 54 by 23
+/// The size of the tag that `hud.position = "caret"` shows at the caret, against the box: 54 by 23
 /// logical pixels, with the same layout. Big enough to read at a glance, small enough to sit under
 /// a line of text without covering the next words.
-pub const MINI_SCALE: f64 = 0.225;
+pub const TAG_SCALE: f64 = 0.225;
 /// Gap between the caret and the tag, in logical pixels before scaling.
 pub const CARET_GAP: i32 = 4;
 
@@ -57,8 +57,8 @@ impl ScreenRect {
 /// Where the top-left corner of a tag of `width` by `height` goes for a text caret: just above and to
 /// the right of it, by `gap`, inside the work area `area` of the monitor `screen`, so that the
 /// candidate window of an input method, which opens below the caret, does not cover it. Below the
-/// caret when there is no room above. `None` when the caret is clearly bogus: at 0,0, with no height or a height of half the
-/// screen, or off the monitor.
+/// caret when there is no room above. `None` when the caret is clearly bogus: at 0,0, with no
+/// height or a height of half the screen, or off the monitor.
 pub fn place_at_caret(
     caret: ScreenRect,
     screen: ScreenRect,

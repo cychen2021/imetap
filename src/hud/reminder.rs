@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 /// What, besides coming back after idling, shows the HUD.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum ReminderMode {
     /// Only coming back after idling.
     #[default]
