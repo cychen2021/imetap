@@ -5,6 +5,8 @@ Checks: `cargo fmt --check`, `cargo clippy --all-targets` (also for `aarch64-app
 
 cp-261207 has since been revised and merged into this branch (2026-12-25), which settles the items carried over from it. They are marked below, and their text, paths and line numbers are those of the older code. **Still open: M28, M29 and C6.** The changes of that revision were not reviewed again here.
 
+The Python scripts that this file names are now `cargo xtask` commands (see `revision-general-r1.md`).
+
 ## What changed
 
 - `--version` shows the commit the binaries are built from, with `-dirty` for local changes (`build.rs`).
