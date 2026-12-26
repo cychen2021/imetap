@@ -70,6 +70,15 @@ treeView-beta
                 tap.rs ## event taps and posted keys
                 run_loop.rs ## the main run loop and queue, timers, signals
             autostart.rs ## the login item, a LaunchAgent plist
+    xtask/
+        src/
+            main.rs ## cargo xtask, the project's own commands
+            build.rs ## builds imetap and lists the binaries
+            install.rs ## installs, and on macOS builds and signs the app bundle
+            uninstall.rs ## stops and removes imetap
+            telemetry.rs ## summarises the telemetry log
+            process.rs ## runs commands, finds the installed binaries and a running imetapd
+            table.rs ## prints text tables
 ```
 
 ## Notes
@@ -92,6 +101,6 @@ treeView-beta
 - Active input method (`win/ime.rs`): TSF's `GetActiveProfile` answers for the calling thread, whose own keyboard layout is set at its first input call and does not follow the foreground. A thread that started on English, as at login when English is the default input language, would read the English profile while the foreground uses a Chinese input method. So `active_profile` first puts the thread on the foreground window's layout with `ActivateKeyboardLayout`.
 - Pinyin's mode (`win/ime_hotkey.rs`, `win/uia.rs`): no API can read or set it in TSF-native apps. imetap sends the system toggle hotkey, read from `HKCU\Control Panel\Input Method\Hot Keys\00000010` (never hard-coded), and reads the mode from the taskbar indicator.
 - Text fields (`win/uia.rs`): with `hud.wait_for_text_field`, the HUD shows on a window switch only once the focus is in a text field whose state differs from the last one. A window that tells nothing counts as text, except a Chromium window, which is asked again a few times first.
-- macOS: there is no mode to read, so the double tap swaps the US source and the last Chinese source. The event taps need the Accessibility permission, which belongs to the app bundle that `scripts/install.py` builds and signs. The system holds every key and click until the main tap's callback on the main thread returns, so `watchdog.rs` switches the tap off while the main thread has been busy in one step of its run loop for over 250 ms (for example on Accessibility calls to an app that hangs), and on again once it moves on. Keys and clicks then go straight to the apps, and hotkeys, Ctrl taps and held keys do not work meanwhile. `daemon_exe()` prefers that bundle.
+- macOS: there is no mode to read, so the double tap swaps the US source and the last Chinese source. The event taps need the Accessibility permission, which belongs to the app bundle that `cargo xtask install` builds and signs. The system holds every key and click until the main tap's callback on the main thread returns, so `watchdog.rs` switches the tap off while the main thread has been busy in one step of its run loop for over 250 ms (for example on Accessibility calls to an app that hangs), and on again once it moves on. Keys and clicks then go straight to the apps, and hotkeys, Ctrl taps and held keys do not work meanwhile. `daemon_exe()` prefers that bundle.
 - Artwork: `assets/` for Windows (`logo.svg`, `tray.png`, `icon.ico`), `assets/mac/` for macOS (`icon.svg`, `menubar.svg`).
 - All `unsafe` FFI is confined to `src/win/` and `src/mac/ffi/`, each call with a `SAFETY` comment.

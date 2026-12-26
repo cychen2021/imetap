@@ -14,15 +14,16 @@ Windows (`src/win/`) and macOS (`src/mac/`) are both implemented and in use. `AG
 
 ```bash
 cargo build                                  # build
-uv run scripts/build.py [--check]            # release build, lists the binaries (--check: fmt, clippy, tests first)
-uv run scripts/install.py                    # cargo install, plus the signed app bundle on macOS
-uv run scripts/uninstall.py [--purge]        # stop, remove the login entry, cargo uninstall, remove the app bundle
+cargo xtask build [--check]                  # release build, lists the binaries (--check: fmt, clippy, tests first)
+cargo xtask install                          # cargo install, plus the signed app bundle on macOS
+cargo xtask uninstall [--purge]              # stop, remove the login entry, cargo uninstall, remove the app bundle
+cargo xtask telemetry                        # summarise the telemetry log
 cargo run -- <args>                          # run a subcommand, e.g. `cargo run -- status -v`
-cargo test                                   # all tests
+cargo test --workspace                       # all tests (without --workspace: imetap only, not xtask)
 cargo test <name_substring>                  # tests whose name contains the substring
-cargo clippy --all-targets                   # lint
-cargo clippy --target aarch64-apple-darwin   # lint the macOS code from another platform (compile check only)
-cargo fmt                                    # format
+cargo clippy --workspace --all-targets       # lint
+cargo clippy --workspace --target aarch64-apple-darwin  # lint the macOS code from another platform (compile check only)
+cargo fmt --all                              # format
 ```
 
 The commands of `imetap` are in [`docs/usage.md`](docs/usage.md). The daemon `imetapd` takes only `--debug`.
@@ -32,6 +33,8 @@ Detailed user documentation is in `docs/` (`index.md` links the pages). README.m
 ## Architecture
 
 `cli.rs` is the clap CLI of `imetap` (`src/main.rs`) and the entry of the resident process `imetapd` (`src/bin/imetapd.rs`). It delegates to `imetap::win` (`src/win/`) or `imetap::mac` (`src/mac/`). The platform-independent modules (`input`, `hud`, `debug`, `state`, `ime_state`, `telemetry`, `protocol`, `config`, `daemon_path`) are unit-tested without touching the OS. [`docs/architecture.md`](docs/architecture.md) has the source tree with a line on each file, and notes on how Windows and macOS work. Read it before you change a module.
+
+The project's own commands (build, install, uninstall, telemetry report) are in the workspace member `xtask/`, run as `cargo xtask`. Do not add scripts in another language.
 
 Rules that the code depends on:
 

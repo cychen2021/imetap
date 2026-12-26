@@ -68,4 +68,12 @@ Start `imetapd --debug` and read the `restore` lines in the debug log. Give two 
 
 ## Read the macOS stall telemetry
 
-- [ ] After a few weeks of use (from 2026-12-25), run `uv run scripts/telemetry.py` on the Mac and look at the `stall` table. If stalls `during=accessibility` happen more than rarely or last over a second, move the caret lookup off the main thread (Where to Look - 2 of `checkpoints/cp-261207/review.md`). Telemetry must be on (`imetap config set telemetry.enabled true`, shown by `imetap status`). Look into C2 of the same review at the same time: whether switching the tap off lets go of a key already handed to the stuck callback. The `stall` lines do not answer that, they only show whether it matters.
+- [ ] After a few weeks of use (from 2026-12-25), run `cargo xtask telemetry` on the Mac and look at the `stall` table. If stalls `during=accessibility` happen more than rarely or last over a second, move the caret lookup off the main thread (Where to Look - 2 of `checkpoints/cp-261207/review.md`). Telemetry must be on (`imetap config set telemetry.enabled true`, shown by `imetap status`). Look into C2 of the same review at the same time: whether switching the tap off lets go of a key already handed to the stuck callback. The `stall` lines do not answer that, they only show whether it matters.
+
+## Check `cargo xtask` on macOS and Windows
+
+`cargo xtask install` and `uninstall` replaced the Python scripts on 2026-12-26 and have only run on Linux. Check them the next time you reinstall.
+
+- [ ] macOS: `cargo xtask install` rebuilds and signs `~/Applications/imetap.app` with the certificate that is already there, reloads imetapd, and the Accessibility permission stays.
+- [ ] Windows: `cargo xtask install` stops a running imetapd, installs, and starts the installed one (not the one in the build folder).
+- [ ] Both: `cargo xtask uninstall` stops imetapd and removes the login entry and the binaries (on macOS the app bundle too).

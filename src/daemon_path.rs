@@ -13,7 +13,7 @@ pub const DETACHED_PROCESS: u32 = 0x0000_0008;
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Where `scripts/install.py` puts the macOS app bundle's executable, relative to the home directory.
+/// Where `cargo xtask install` puts the macOS app bundle's executable, relative to the home directory.
 pub const MAC_BUNDLE_EXE: &str = "Applications/imetap.app/Contents/MacOS/imetapd";
 
 /// The executable of the resident process: the running executable, or the `imetapd` next to it when
