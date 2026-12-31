@@ -18,7 +18,7 @@ hold_ms = 300
 # too. 0 turns triple taps off, so the toggle is immediate.
 triple_ms = 300
 # Hold back the keys typed while a double tap is being applied (including the wait for a third tap)
-# and replay them afterwards, so that they reach the application in the new mode. Windows only.
+# and replay them afterwards, so that they reach the application in the new mode.
 hold_input = true
 # When the double tap follows a run of letters typed in the wrong mode, retype them in the new mode:
 # from Chinese to English the composition is cancelled with Esc, from English to Chinese the letters

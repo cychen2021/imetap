@@ -16,7 +16,7 @@ use super::hotkeys::{self, Hotkey};
 use super::watchdog;
 use crate::debug;
 use crate::hud::reminder::now_ms;
-use crate::input::hold::{KeyHold, Reason};
+use crate::input::hold::{KeyHold, Reason, TAP_HOLD_MS};
 use crate::input::retype::{Letter, Retype, Typed};
 use crate::input::tap::{Key, Tap, TapDetector};
 use crate::input::typing_start::{HudTypingStart, Press};
@@ -40,7 +40,8 @@ const LETTER_KEYCODES: [i64; 26] = [
     0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
 ];
 
-/// A key event held back while the input state is restored, to be posted afterwards.
+/// A key event held back while a double tap is applied or the input state is restored, to be
+/// posted afterwards.
 #[derive(Debug, Clone, Copy)]
 pub struct HeldEvent {
     pub code: u16,
@@ -48,15 +49,16 @@ pub struct HeldEvent {
     pub down: bool,
 }
 
-/// Keys held back while the input state is restored, and the app they were typed for.
+/// Keys held back, and the app they were typed for (set for restores only).
 #[derive(Default)]
 struct Held {
     keys: KeyHold<HeldEvent>,
     pid: u32,
 }
 
-/// Key presses and releases typed while the input state is restored (`[ime_state]`). Modifier
-/// changes go through, since each held event carries its flags. The main thread holds and replays
+/// Key presses and releases typed while a double tap is applied (`tap.hold_input`) or the input
+/// state is restored (`[ime_state]`). Modifier changes go through, since each held event carries
+/// its flags. The main thread holds and replays
 /// them, and the watchdog replays them before it switches the tap off, so that keys that then go
 /// straight to the app never overtake them.
 static HOLD: LazyLock<Mutex<Held>> = LazyLock::new(Mutex::default);
@@ -75,19 +77,67 @@ pub fn begin_hold() {
     held().keys.begin(Reason::Restore);
 }
 
-/// Ends the hold and gives the app the keys were typed for (0 when none is known) and the held
-/// keys, in order.
-pub fn take_held() -> (u32, Vec<HeldEvent>) {
+/// Releases the hold of a restore. Once nothing else holds the keys, gives the app they were typed
+/// for (0 when none is known) and the held keys, in order.
+pub fn take_restored() -> (u32, Vec<HeldEvent>) {
     let mut held = held();
     // The app set for a hold that has not started stays set.
     if !held.keys.is_active() {
         return (0, Vec::new());
     }
-    let pid = mem::take(&mut held.pid);
     held.keys.release(Reason::Restore);
+    drain(&mut held)
+}
+
+/// Ends every hold, whatever its reason, and gives the keys like `take_restored`.
+pub fn take_held() -> (u32, Vec<HeldEvent>) {
+    let mut held = held();
+    if !held.keys.is_active() {
+        return (0, Vec::new());
+    }
+    held.keys.release_all();
+    drain(&mut held)
+}
+
+fn drain(held: &mut Held) -> (u32, Vec<HeldEvent>) {
+    if held.keys.waits() {
+        return (0, Vec::new());
+    }
+    let pid = mem::take(&mut held.pid);
     let keys = held.keys.take();
     held.keys.stop();
     (pid, keys)
+}
+
+/// Holds the keys typed from now on until the double tap has been applied, so that they reach the
+/// app in the new mode. The wait for a third tap is part of it, since the key that ends that wait
+/// is the first one typed in the new mode.
+fn begin_tap_hold() {
+    if !TAPS_HOLD.get() {
+        return;
+    }
+    held().keys.begin(Reason::Tap);
+    let timer = ffi::schedule(f64::from(TAP_HOLD_MS) / 1000.0, release_tap_hold);
+    if let Some(old) = TAP_HOLD_TIMER.replace(Some(timer)) {
+        old.cancel();
+    }
+}
+
+/// Releases the hold of a double tap and posts the keys, unless a restore still holds them. The
+/// timer calls it when applying the double tap takes too long.
+pub fn release_tap_hold() {
+    if let Some(timer) = TAP_HOLD_TIMER.take() {
+        timer.cancel();
+    }
+    let (pid, keys) = {
+        let mut held = held();
+        if !held.keys.is_active() {
+            return;
+        }
+        held.keys.release(Reason::Tap);
+        drain(&mut held)
+    };
+    post_held(pid, &keys);
 }
 
 /// Posts held keys, in order, to the app `pid`, or to the app in front when it is 0.
@@ -115,6 +165,10 @@ thread_local! {
     /// The letters typed since the last break, which a double tap retypes. Never logged.
     static RETYPE: RefCell<Retype> = RefCell::new(Retype::default());
     pub static RETYPE_ENABLED: Cell<bool> = const { Cell::new(false) };
+    /// Whether double taps hold keys (`tap.hold_input`).
+    pub static TAPS_HOLD: Cell<bool> = const { Cell::new(false) };
+    /// The timer that ends a hold of a double tap that was never released.
+    static TAP_HOLD_TIMER: Cell<Option<Timer>> = const { Cell::new(None) };
     /// A key (code and flags) that resolved a waiting double tap and was held back, to be posted
     /// after the retype.
     static TRAILING: Cell<Option<(u16, u64)>> = const { Cell::new(None) };
@@ -259,9 +313,9 @@ fn on_event(event: &TapEvent) -> bool {
             }
             let tap = TAP.with(|t| t.borrow_mut().key_down(Key::Other, now));
             let hit = HOTKEYS.with(|h| hotkeys::find(&h.borrow(), code, flags));
-            // macOS has no key hold. A key that resolves a waiting double tap would reach the app
-            // before the retype, so it is held back and posted after the retyped letters. Not while
-            // secure input is on: the system refuses posted keys then, so a held key would be lost.
+            // A key that resolves a waiting double tap must reach the app after the retype, so it
+            // is kept apart from the hold and posted after the retyped letters. Not while secure
+            // input is on: the system refuses posted keys then, so a held key would be lost.
             let mut held = false;
             retype(|r| {
                 r.tap(tap, now);
@@ -486,6 +540,7 @@ fn toggle_action() -> Action {
 fn on_tap(tap: Tap) {
     if matches!(tap, Tap::Pending | Tap::Double) {
         LAST_TAP_AT.with(|t| t.set(now_ms()));
+        begin_tap_hold();
     }
     act_on_tap(tap);
 }

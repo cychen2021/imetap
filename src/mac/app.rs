@@ -16,7 +16,9 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSStatusItem};
 use objc2_foundation::{MainThreadMarker, NSPoint};
 
 use super::ffi::{self, Timer};
-use super::hooks::{self, HOLD_ARMED, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, start_event_tap};
+use super::hooks::{
+    self, HOLD_ARMED, HOTKEYS, HUD_PENDING, RETYPE_ENABLED, TAP, TAPS_HOLD, start_event_tap,
+};
 use super::hud::{FADE_STEP_SECS, Hud, tag_origin};
 use super::{Engine, claim_pid, exec_bundle, hotkeys, mingkuai, repair_autostart, tray};
 use crate::config::{self, Config, HudPosition};
@@ -123,6 +125,7 @@ pub fn run(config: Config) -> Result<()> {
     let tap = TapDetector::new(config.tap.gap_ms, config.tap.hold_ms, config.tap.triple_ms);
     TAP.with(|t| *t.borrow_mut() = tap);
     RETYPE_ENABLED.with(|r| r.set(config.tap.retype));
+    TAPS_HOLD.set(config.tap.hold_input);
     hooks::set_retype_pause(config.tap.retype_pause_ms);
     hooks::set_telemetry(config.telemetry.enabled, config.reminder.idle_secs);
     let hud = &config.hud;
@@ -224,6 +227,10 @@ fn act(action: Action) {
         };
         if let Err(e) = &result {
             eprintln!("imetap: {e:#}");
+        }
+        // The mode is set, so the keys typed meanwhile can go.
+        if !matches!(action, Action::Set(_)) {
+            hooks::release_tap_hold();
         }
         let snapshot = state.engine.snapshot();
         // The state after a switch is the user's choice in that app or window.
@@ -425,7 +432,7 @@ fn hold_for_restore() -> bool {
 /// before it holds the keys for the next app.
 fn release_hold() {
     HOLD_ARMED.set(false);
-    let (pid, keys) = hooks::take_held();
+    let (pid, keys) = hooks::take_restored();
     if let Some(timer) = HOLD_TIMER.take() {
         timer.cancel();
     }

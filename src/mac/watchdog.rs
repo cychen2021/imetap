@@ -102,7 +102,7 @@ fn watch(tap: EventTap, log_stalls: bool) {
         let stuck = !SLEEPING.load(Ordering::Relaxed) && busy_ms > STALL_MS;
         if stuck && !TAP_OFF.load(Ordering::Relaxed) {
             TAP_OFF.store(true, Ordering::Relaxed);
-            // Keys held for a restore go first, before the keys that pass the tap from now on.
+            // Held keys go first, before the keys that pass the tap from now on.
             let (pid, keys) = hooks::take_held();
             hooks::post_held(pid, &keys);
             tap.disable();

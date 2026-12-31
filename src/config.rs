@@ -103,7 +103,7 @@ pub struct TapConfig {
     /// off, so double taps act at once.
     pub triple_ms: u64,
     /// Hold back keys typed while a double tap is being applied, and replay them afterwards, so
-    /// that they reach the application in the new mode (Windows only).
+    /// that they reach the application in the new mode.
     pub hold_input: bool,
     /// When a double tap follows a run of letters, retype them in the new mode: cancel the
     /// composition or erase them first. Off by default, since it sends Esc or Backspace.
